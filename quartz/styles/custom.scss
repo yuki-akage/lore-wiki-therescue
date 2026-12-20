@@ -1,9 +1,8 @@
 @use "./base.scss";
 
 body {
-  background-image: linear-gradient(rgba(15, 10, 10, 0.78), rgba(15, 10, 10, 0.85)), url("/static/background.jpg");
+  background-image: linear-gradient(rgba(15, 10, 10, 0.78), rgba(15, 10, 10, 0.85)), url("/lore-wiki-therescue/static/background.jpg");
   background-size: cover;
   background-position: center;
   background-attachment: fixed;
 }
-
