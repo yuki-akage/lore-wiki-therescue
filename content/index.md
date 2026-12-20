@@ -1,4 +1,3 @@
-html
 <style>
 .lore-menu {
 display: flex;
