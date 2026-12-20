@@ -1,26 +1,46 @@
 @use "./base.scss";
 
-/* 1. Фон с персонажами по краям */
+/* 1. Фон с персонажами по краям без обрезки */
 body {
-  background-image: linear-gradient(rgba(10, 4, 4, 0.45), rgba(10, 4, 4, 0.65)), url("/lore-wiki-therescue/static/bg.jpg");
-  background-size: cover;
+  background-color: #090303 !important;
+  background-image: linear-gradient(rgba(10, 4, 4, 0.25), rgba(10, 4, 4, 0.35)), url("/lore-wiki-therescue/static/bg.jpg");
+  background-size: 100% auto; /* Подгоняет ширину картинки строго под ширину экрана */
   background-position: center top;
+  background-repeat: no-repeat;
   background-attachment: fixed;
   color: #e6dcdc;
 }
 
-/* 2. Центральная стеклянная карточка для текста и меню */
-.center, article {
-  background: rgba(18, 7, 7, 0.84) !important;
-  backdrop-filter: blur(10px);
+/* 2. Делаем центральную карточку компактнее, чтобы по бокам оставалось место для персонажей */
+.center {
+  max-width: 680px !important; /* Сужаем центр, открывая бока */
+  margin: 20px auto !important;
+  background: rgba(16, 6, 6, 0.82) !important;
+  backdrop-filter: blur(8px);
   border: 1px solid rgba(185, 35, 35, 0.45);
   border-top: 2px solid #d92626;
   border-radius: 8px;
-  padding: 30px 40px !important;
-  box-shadow: 0 15px 40px rgba(0, 0, 0, 0.85), inset 0 0 25px rgba(138, 20, 20, 0.25);
+  padding: 25px 35px !important;
+  box-shadow: 0 15px 40px rgba(0, 0, 0, 0.9);
 }
 
-/* 3. Заголовки с багровым свечением */
+/* Убираем дублирующую вторую рамку внутри центра */
+article {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+
+/* 3. Делаем левую панель прозрачной и аккуратной, чтобы не перекрывала левого персонажа */
+.sidebar.left {
+  background: rgba(12, 4, 4, 0.65) !important;
+  backdrop-filter: blur(6px);
+  border-right: 1px solid rgba(185, 35, 35, 0.25);
+  padding: 15px;
+}
+
+/* Заголовки с багровым свечением */
 h1, h2, h3 {
   color: #ff4d4d !important;
   text-transform: uppercase;
@@ -28,21 +48,13 @@ h1, h2, h3 {
   text-shadow: 0 2px 10px rgba(217, 38, 38, 0.4);
 }
 
-/* 4. Левая панель навигации в тёмном стиле */
-.sidebar.left {
-  background: rgba(12, 4, 4, 0.92);
-  backdrop-filter: blur(12px);
-  border-right: 1px solid rgba(185, 35, 35, 0.35);
-  padding: 20px;
-}
-
-/* 5. Ромбические маркеры списков (как на скриншоте) */
+/* Ромбические маркеры списков */
 article ul li::marker {
   content: "◆ ";
   color: #d92626;
 }
 
-/* 6. Ссылки в тексте */
+/* Ссылки в тексте */
 a {
   color: #ff6666 !important;
   transition: color 0.2s;
