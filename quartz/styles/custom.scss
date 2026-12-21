@@ -71,4 +71,34 @@ a:hover {
   display: none !important;
 }
 
+/* Адаптация под мобильные устройства (экраны меньше 768px) */
+@media (max-width: 768px) {
+  body {
+    background-size: cover !important; /* На телефоне фон заполняет весь экран по высоте */
+    background-attachment: scroll !important; /* Плавная прокрутка без тормозов на iOS/Android */
+  }
+
+  .center {
+    max-width: 100% !important;
+    margin: 10px 8px !important;
+    padding: 18px 16px !important; /* Компактные поля, чтобы текст не сжимался в узкую полоску */
+    border-radius: 6px;
+  }
+
+  h1 {
+    font-size: 22px !important;
+  }
+
+  h2 {
+    font-size: 18px !important;
+  }
+
+  /* Картинки и таблицы не вылезают за край экрана телефона */
+  article img, article table {
+    max-width: 100% !important;
+    height: auto !important;
+    display: block;
+    overflow-x: auto;
+  }
+}
 
