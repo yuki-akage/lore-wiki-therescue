@@ -102,3 +102,20 @@ a:hover {
   }
 }
 
+
+/* Принудительно делаем текст ярким и светлым в обеих темах (светлой и тёмной) */
+:root,
+:root[saved-theme="light"],
+:root[saved-theme="dark"] {
+  --darkgray: #f0e6e6 !important; /* Основной цвет текста абзацев */
+  --dark: #ffffff !important;     /* Цвет жирного текста и акцентов */
+  --gray: #cbb8b8 !important;     /* Цвет подписей и второстепенного текста */
+}
+
+body, article, article p, article li, article td, article th {
+  color: #f0e6e6 !important;
+}
+
+strong, b {
+  color: #ffffff !important;
+}
