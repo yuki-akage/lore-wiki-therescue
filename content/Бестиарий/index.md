@@ -79,14 +79,15 @@ title: Бестиарий
 <div class="bestiary-divider">──── ◆ ────</div>
 
 <div class="race-menu">
-  <a href="/lore-wiki-therescue/Бестиарий/Ангелы/" class="race-btn">◆ Ангелы <span>Небесные создания и падшие</span></a>
-  <a href="/lore-wiki-therescue/Бестиарий/Демоны/" class="race-btn">◆ Демоны <span>Порождения бездны и пламени</span></a>
-  <a href="/lore-wiki-therescue/Бестиарий/Дети-природы/" class="race-btn">◆ Дети природы <span>Духи стихий, лесов и вод</span></a>
-  <a href="/lore-wiki-therescue/Бестиарий/Другое/" class="race-btn">◆ Другое <span>Уникальные и древние сущности</span></a>
-  <a href="/lore-wiki-therescue/Бестиарий/Звероподобные/" class="race-btn">◆ Звероподобные <span>Оборотни и полукровки</span></a>
-  <a href="/lore-wiki-therescue/Бестиарий/Нежить/" class="race-btn">◆ Нежить <span>Вампиры, призраки и проклятые</span></a>
-  <a href="/lore-wiki-therescue/Бестиарий/Носители-магии/" class="race-btn">◆ Носители магии <span>Люди с даром и чародеи</span></a>
+  <a href="./Бестиарий/Ангелы" class="race-btn">◆ Ангелы <span>Небесные создания и падшие</span></a>
+  <a href="./Бестиарий/Демоны" class="race-btn">◆ Демоны <span>Порождения бездны и пламени</span></a>
+  <a href="./Бестиарий/Дети-природы" class="race-btn">◆ Дети природы <span>Духи стихий, лесов и вод</span></a>
+  <a href="./Бестиарий/Другое" class="race-btn">◆ Другое <span>Уникальные и древние сущности</span></a>
+  <a href="./Бестиарий/Звероподобные" class="race-btn">◆ Звероподобные <span>Оборотни и полукровки</span></a>
+  <a href="./Бестиарий/Нежить" class="race-btn">◆ Нежить <span>Вампиры, призраки и проклятые</span></a>
+  <a href="./Бестиарий/Носители-магии" class="race-btn">◆ Носители магии <span>Люди с даром и чародеи</span></a>
 </div>
+
 
 ---
 
