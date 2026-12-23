@@ -2,7 +2,6 @@
 title: Ангелы
 ---
 
-# АНГЕЛЫ
 
 ![[angels-banner.jpg]]
 
