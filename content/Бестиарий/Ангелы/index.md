@@ -83,52 +83,52 @@ title: Ангелы
 
 <div class="race-grid">
   <a href="./Ангелы-(вид)" class="race-card">
-    ![[angels.jpg]]
+    <img src="../images/angels.jpg" alt="Ангелы">
     <div class="race-card-title">Ангелы</div>
   </a>
 
   <a href="./Архангелы" class="race-card">
-    ![[archangels.jpg]]
+    <img src="../images/archangels.jpg" alt="Архангелы">
     <div class="race-card-title">Архангелы</div>
   </a>
 
   <a href="./Добродетели" class="race-card">
-    ![[virtues.jpg]]
+    <img src="../images/virtues.jpg" alt="Добродетели">
     <div class="race-card-title">Добродетели</div>
   </a>
 
   <a href="./Доминионы" class="race-card">
-    ![[dominions.jpg]]
+    <img src="../images/dominions.jpg" alt="Доминионы">
     <div class="race-card-title">Доминионы</div>
   </a>
 
   <a href="./Камаэли" class="race-card">
-    ![[kamaels.jpg]]
+    <img src="../images/kamaels.jpg" alt="Камаэли">
     <div class="race-card-title">Камаэли</div>
   </a>
 
   <a href="./Нефилимы" class="race-card">
-    ![[nephilim.jpg]]
+    <img src="../images/nephilim.jpg" alt="Нефилимы">
     <div class="race-card-title">Нефилимы</div>
   </a>
 
   <a href="./Падшие-ангелы" class="race-card">
-    ![[fallen.jpg]]
+    <img src="../images/fallen.jpg" alt="Падшие ангелы">
     <div class="race-card-title">Падшие ангелы</div>
   </a>
 
   <a href="./Престолы" class="race-card">
-    ![[thrones.jpg]]
+    <img src="../images/thrones.jpg" alt="Престолы">
     <div class="race-card-title">Престолы</div>
   </a>
 
   <a href="./Серафимы" class="race-card">
-    ![[seraphim.jpg]]
+    <img src="../images/seraphim.jpg" alt="Серафимы">
     <div class="race-card-title">Серафимы</div>
   </a>
 
   <a href="./Херувимы" class="race-card">
-    ![[cherubim.jpg]]
+    <img src="../images/cherubim.jpg" alt="Херувимы">
     <div class="race-card-title">Херувимы</div>
   </a>
 </div>
