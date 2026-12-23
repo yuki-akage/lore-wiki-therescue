@@ -78,55 +78,56 @@ title: Ангелы
 
 <div class="race-grid">
   <a href="./Ангелы-(вид)" class="race-card">
-    <img src="../images/angels.jpg" alt="Ангелы">
+    <img src="/lore-wiki-therescue/static/races/angels.jpg" alt="Ангелы">
     <div class="race-card-title">Ангелы</div>
   </a>
 
   <a href="./Архангелы" class="race-card">
-    <img src="../images/archangels.jpg" alt="Архангелы">
+    <img src="/lore-wiki-therescue/static/races/archangels.jpg" alt="Архангелы">
     <div class="race-card-title">Архангелы</div>
   </a>
 
   <a href="./Добродетели" class="race-card">
-    <img src="../images/virtues.jpg" alt="Добродетели">
+    <img src="/lore-wiki-therescue/static/races/virtues.jpg" alt="Добродетели">
     <div class="race-card-title">Добродетели</div>
   </a>
 
   <a href="./Доминионы" class="race-card">
-    <img src="../images/dominions.jpg" alt="Доминионы">
+    <img src="/lore-wiki-therescue/static/races/dominions.jpg" alt="Доминионы">
     <div class="race-card-title">Доминионы</div>
   </a>
 
   <a href="./Камаэли" class="race-card">
-    <img src="../images/kamaels.jpg" alt="Камаэли">
+    <img src="/lore-wiki-therescue/static/races/kamaels.jpg" alt="Камаэли">
     <div class="race-card-title">Камаэли</div>
   </a>
 
   <a href="./Нефилимы" class="race-card">
-    <img src="../images/nephilim.jpg" alt="Нефилимы">
+    <img src="/lore-wiki-therescue/static/races/nephilim.jpg" alt="Нефилимы">
     <div class="race-card-title">Нефилимы</div>
   </a>
 
   <a href="./Падшие-ангелы" class="race-card">
-    <img src="../images/fallen.jpg" alt="Падшие ангелы">
+    <img src="/lore-wiki-therescue/static/races/fallen.jpg" alt="Падшие ангелы">
     <div class="race-card-title">Падшие ангелы</div>
   </a>
 
   <a href="./Престолы" class="race-card">
-    <img src="../images/thrones.jpg" alt="Престолы">
+    <img src="/lore-wiki-therescue/static/races/thrones.jpg" alt="Престолы">
     <div class="race-card-title">Престолы</div>
   </a>
 
   <a href="./Серафимы" class="race-card">
-    <img src="../images/seraphim.jpg" alt="Серафимы">
+    <img src="/lore-wiki-therescue/static/races/seraphim.jpg" alt="Серафимы">
     <div class="race-card-title">Серафимы</div>
   </a>
 
   <a href="./Херувимы" class="race-card">
-    <img src="../images/cherubim.jpg" alt="Херувимы">
+    <img src="/lore-wiki-therescue/static/races/cherubim.jpg" alt="Херувимы">
     <div class="race-card-title">Херувимы</div>
   </a>
 </div>
+
 
 ---
 
