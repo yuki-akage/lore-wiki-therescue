@@ -83,52 +83,52 @@ title: Ангелы
 
 <div class="race-grid">
   <a href="./Ангелы-(вид)" class="race-card">
-    <img src="/lore-wiki-therescue/images/angels.jpg" alt="Ангелы">
+    ![[angels.jpg]]
     <div class="race-card-title">Ангелы</div>
   </a>
 
   <a href="./Архангелы" class="race-card">
-    <img src="/lore-wiki-therescue/images/archangels.jpg" alt="Архангелы">
+    ![[archangels.jpg]]
     <div class="race-card-title">Архангелы</div>
   </a>
 
   <a href="./Добродетели" class="race-card">
-    <img src="/lore-wiki-therescue/images/virtues.jpg" alt="Добродетели">
+    ![[virtues.jpg]]
     <div class="race-card-title">Добродетели</div>
   </a>
 
   <a href="./Доминионы" class="race-card">
-    <img src="/lore-wiki-therescue/images/dominions.jpg" alt="Доминионы">
+    ![[dominions.jpg]]
     <div class="race-card-title">Доминионы</div>
   </a>
 
   <a href="./Камаэли" class="race-card">
-    <img src="/lore-wiki-therescue/images/kamaels.jpg" alt="Камаэли">
+    ![[kamaels.jpg]]
     <div class="race-card-title">Камаэли</div>
   </a>
 
   <a href="./Нефилимы" class="race-card">
-    <img src="/lore-wiki-therescue/images/nephilim.jpg" alt="Нефилимы">
+    ![[nephilim.jpg]]
     <div class="race-card-title">Нефилимы</div>
   </a>
 
   <a href="./Падшие-ангелы" class="race-card">
-    <img src="/lore-wiki-therescue/images/fallen.jpg" alt="Падшие ангелы">
+    ![[fallen.jpg]]
     <div class="race-card-title">Падшие ангелы</div>
   </a>
 
   <a href="./Престолы" class="race-card">
-    <img src="/lore-wiki-therescue/images/thrones.jpg" alt="Престолы">
+    ![[thrones.jpg]]
     <div class="race-card-title">Престолы</div>
   </a>
 
   <a href="./Серафимы" class="race-card">
-    <img src="/lore-wiki-therescue/images/seraphim.jpg" alt="Серафимы">
+    ![[seraphim.jpg]]
     <div class="race-card-title">Серафимы</div>
   </a>
 
   <a href="./Херувимы" class="race-card">
-    <img src="/lore-wiki-therescue/images/cherubim.jpg" alt="Херувимы">
+    ![[cherubim.jpg]]
     <div class="race-card-title">Херувимы</div>
   </a>
 </div>
