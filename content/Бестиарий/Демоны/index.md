@@ -2,10 +2,7 @@
 title: Демоны
 ---
 ---
-title: Демоны
----
 
-# ДЕМОНЫ
 
 <img src="/static/demons-banner.jpg" alt="Баннер Демоны" style="width: 100%; border-radius: 6px; border: 1px solid #8a1c1c; margin: 15px 0;">
 
