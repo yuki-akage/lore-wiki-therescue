@@ -29,22 +29,22 @@ title: Демоны
   </a>
 
   <a href="./Демоны-греха" class="race-card">
-    <img src="/static/races/sin-demons.jpg" alt="Демоны греха">
+    <img src="/static/races/sin-demons.jpg" alt="Демоны-греха">
     <div class="race-card-title">Демоны греха</div>
   </a>
 
   <a href="./Демоны-кошмаров" class="race-card">
-    <img src="/static/races/nightmare-demons.jpg" alt="Демоны кошмаров">
+    <img src="/static/races/nightmare-demons.jpg" alt="Демоны-кошмаров">
     <div class="race-card-title">Демоны кошмаров</div>
   </a>
 
   <a href="./Демоны-перекрёстков" class="race-card">
-    <img src="/static/races/crossroad-demons.jpg" alt="Демоны перекрёстков">
+    <img src="/static/races/crossroad-demons.jpg" alt="Демоны-перекрёстков">
     <div class="race-card-title">Демоны перекрёстков</div>
   </a>
 
   <a href="./Демоны-тени" class="race-card">
-    <img src="/static/races/shadow-demons.jpg" alt="Демоны тени">
+    <img src="/static/races/shadow-demons.jpg" alt="Демоны-тени">
     <div class="race-card-title">Демоны тени</div>
   </a>
 
@@ -59,17 +59,17 @@ title: Демоны
   </a>
 
   <a href="./Охотники-кругов-Ада" class="race-card">
-    <img src="/static/races/hell-hunters.jpg" alt="Охотники кругов Ада">
+    <img src="/static/races/hell-hunters.jpg" alt="Охотники-кругов-Ада">
     <div class="race-card-title">Охотники кругов Ада</div>
   </a>
 
   <a href="./Рыцари-Ада" class="race-card">
-    <img src="/static/races/hell-knights.jpg" alt="Рыцари Ада">
+    <img src="/static/races/hell-knights.jpg" alt="Рыцари-Ада">
     <div class="race-card-title">Рыцари Ада</div>
   </a>
 
   <a href="./Служебные-демоны" class="race-card">
-    <img src="/static/races/servant-demons.jpg" alt="Служебные демоны">
+    <img src="/static/races/servant-demons.jpg" alt="Служебные-демоны">
     <div class="race-card-title">Служебные демоны</div>
   </a>
 
