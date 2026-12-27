@@ -184,3 +184,19 @@ strong, b {
     padding: 8px 5px;
   }
 }
+
+/* Обтекание картинок текстом на всех страницах рас и сюжета */
+.img-float-left {
+  float: left !important;
+  width: 220px !important;
+  margin: 5px 20px 12px 0 !important;
+}
+.img-float-right {
+  float: right !important;
+  width: 220px !important;
+  margin: 5px 0 12px 20px !important;
+}
+@media (max-width: 600px) {
+  .img-float-left { width: 130px !important; margin: 4px 12px 8px 0 !important; }
+  .img-float-right { width: 130px !important; margin: 4px 0 8px 12px !important; }
+}
