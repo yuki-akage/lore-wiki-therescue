@@ -121,6 +121,4 @@ title: Носители магии
 
 ---
 
-<div style="text-align: center; margin-top: 30px;">
-  <a href="../" style="color: #ff6666; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">← Назад в Бестиарий</a>
-</div>
+<a href="/Бестиарий" style="color: #ff6666; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">← Назад в Бестиарий</a>
