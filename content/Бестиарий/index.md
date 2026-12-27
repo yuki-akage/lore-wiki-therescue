@@ -79,7 +79,7 @@ title: Бестиарий
 <div class="bestiary-divider">──── ◆ ────</div>
 
 <div class="race-menu">
-  <a href="/Бестиарий/Ангелы" class="race-btn">◆ Ангелы <span>Небесные создания и падшие</span></a>
+<a href="/Бестиарий/Ангелы/index" class="race-btn">◆ Ангелы <span>Небесные создания и падшие</span></a>
   <a href="/Бестиарий/Демоны" class="race-btn">◆ Демоны <span>Порождения бездны и пламени</span></a>
   <a href="/Бестиарий/Дети-природы" class="race-btn">◆ Дети природы <span>Духи стихий, лесов и вод</span></a>
   <a href="/Бестиарий/Другое" class="race-btn">◆ Другое <span>Уникальные и древние сущности</span></a>
