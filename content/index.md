@@ -81,82 +81,127 @@ title: Главная
   color: #ffffff !important;
 }
 
-/* The Rescue: собственная ролевая площадка */
+/* Ролевая The Rescue: спокойный баннер и заметная кнопка входа */
 .lore-roleplay {
   position: relative;
   overflow: hidden;
-  margin: 2rem 0 1rem;
-  padding: 1.6rem 1.75rem 1.5rem;
-  color: #fff5e8;
-  background:
-    radial-gradient(circle at 92% 8%, rgba(255, 183, 92, .20), transparent 36%),
-    linear-gradient(135deg, #521220 0%, #34101a 55%, #201118 100%);
-  border: 1px solid rgba(224, 170, 96, .58);
-  border-radius: 14px;
-  box-shadow: 0 14px 32px rgba(15, 4, 8, .26);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 1.8rem 0 1rem;
+  padding: 1.05rem 1.25rem 1rem 1.45rem;
+  color: #f0e2d6;
+  background: linear-gradient(135deg, rgba(64, 22, 31, .88) 0%, rgba(38, 20, 26, .92) 100%);
+  border: 1px solid rgba(224, 170, 96, .28);
+  border-radius: 11px;
+  box-shadow: 0 7px 20px rgba(8, 3, 6, .20);
 }
 .lore-roleplay::before {
   content: "";
   position: absolute;
   inset: 0 auto 0 0;
-  width: 5px;
-  background: linear-gradient(#f0c477, #b96232);
+  width: 3px;
+  background: linear-gradient(#d5aa6c, #8e4f39);
 }
 .lore-roleplay-kicker {
-  margin-bottom: .5rem;
-  color: #efc987;
+  margin-bottom: .32rem;
+  color: #d7ab79;
   font-family: "IBM Plex Mono", ui-monospace, monospace;
-  font-size: .72rem;
+  font-size: .65rem;
   font-weight: 600;
-  letter-spacing: .16em;
+  letter-spacing: .15em;
   text-transform: uppercase;
 }
 .lore-roleplay-title {
-  margin: 0 0 .65rem !important;
-  color: #fff7eb !important;
+  margin: 0 0 .35rem !important;
+  color: #fff1dd !important;
   font-family: "Schibsted Grotesk", Georgia, serif;
-  font-size: clamp(1.65rem, 4vw, 2.2rem);
+  font-size: clamp(1.3rem, 2.7vw, 1.58rem);
   font-weight: 700;
-  line-height: 1.13;
+  line-height: 1.16;
 }
 .lore-roleplay-text {
-  max-width: 47rem;
-  margin: 0 0 1.15rem;
-  color: #f3dfd4;
-  font-size: 1rem;
-  line-height: 1.65;
+  max-width: 38rem;
+  margin: 0;
+  color: #e8d5cc;
+  font-size: .9rem;
+  line-height: 1.55;
 }
 .lore-roleplay-action {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  justify-self: start;
   gap: .7rem;
-  padding: .82rem 1.3rem;
-  color: #4b1320 !important;
-  background: linear-gradient(180deg, #ffe2a6, #edbd6f);
-  border: 1px solid #ffedc4;
-  border-radius: 8px;
-  box-shadow: 0 5px 16px rgba(0, 0, 0, .28);
-  font-family: "Schibsted Grotesk", sans-serif;
-  font-size: 1.04rem;
+  margin-top: .95rem;
+  padding: 1rem 1.55rem 1rem 1.7rem;
+  color: #35131d !important;
+  background: linear-gradient(180deg, #ffeab4 0%, #f6c671 56%, #e8aa52 100%);
+  border: 1px solid rgba(255, 242, 207, .96);
+  border-radius: 10px;
+  box-shadow: 0 8px 22px rgba(236, 164, 73, .25), 0 3px 0 #9a602d;
+  font-family: "Schibsted Grotesk", "Source Sans Pro", sans-serif;
+  font-size: 1.2rem;
   font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: .01em;
+  white-space: nowrap;
   text-decoration: none !important;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .30);
   transition: transform .18s ease, box-shadow .18s ease, filter .18s ease;
 }
+.lore-roleplay-action span[aria-hidden="true"] {
+  display: inline-block;
+  font-size: 1.28em;
+  line-height: 1;
+  transition: transform .18s ease;
+}
 .lore-roleplay-action:hover {
-  color: #35101a !important;
-  filter: brightness(1.06);
+  color: #291018 !important;
+  filter: brightness(1.055);
   transform: translateY(-2px);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, .36);
+  box-shadow: 0 11px 26px rgba(236, 164, 73, .33), 0 4px 0 #9a602d;
+}
+.lore-roleplay-action:hover span[aria-hidden="true"] { transform: translateX(.22rem); }
+.lore-roleplay-action:active {
+  transform: translateY(1px);
+  box-shadow: 0 4px 12px rgba(236, 164, 73, .24), 0 1px 0 #9a602d;
+}
+.lore-roleplay-action:focus-visible {
+  outline: 3px solid #fff2c4;
+  outline-offset: 3px;
 }
 .lore-roleplay-note {
-  margin: .85rem 0 0;
-  color: #e3c8bd;
-  font-size: .83rem;
-  line-height: 1.55;
+  margin: .72rem 0 0;
+  padding-top: .6rem;
+  color: #d9c1b8;
+  border-top: 1px solid rgba(224, 170, 96, .17);
+  font-size: .77rem;
+  line-height: 1.5;
 }
-@media (max-width: 600px) {
-  .lore-roleplay { padding: 1.25rem 1.15rem 1.2rem 1.35rem; border-radius: 11px; }
-  .lore-roleplay-action { width: 100%; justify-content: center; text-align: center; }
+@media (min-width: 761px) {
+  .lore-roleplay {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 1.65rem;
+    padding: 1rem 1.35rem .95rem 1.5rem;
+  }
+  .lore-roleplay-kicker { grid-column: 1; grid-row: 1; }
+  .lore-roleplay-title { grid-column: 1; grid-row: 2; }
+  .lore-roleplay-text { grid-column: 1; grid-row: 3; }
+  .lore-roleplay-action {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    align-self: center;
+    justify-self: end;
+    margin: 0;
+    padding: 1.05rem 1.65rem 1.05rem 1.8rem;
+    font-size: 1.24rem;
+  }
+  .lore-roleplay-note { grid-column: 1 / -1; grid-row: 4; }
+}
+@media (max-width: 760px) {
+  .lore-roleplay { margin: 1.5rem 0 .9rem; padding: 1rem 1.05rem .95rem 1.25rem; }
+  .lore-roleplay-action { width: 100%; margin-top: .9rem; padding: .98rem 1.2rem; font-size: 1.18rem; }
 }
 </style>
 
