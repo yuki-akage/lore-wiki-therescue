@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://eieqktfvgdkawrdjgswb.supabase.co; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <title>The Rescue — ролевая платформа</title>
+  <meta name="description" content="The Rescue — независимая ролевая платформа сообщества: локации, истории и живые обсуждения.">
+  <meta name="theme-color" content="#561220">
+  <meta name="color-scheme" content="light">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="The Rescue">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="assets/brand/rose-symbol.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon-180.png">
+  <link rel="stylesheet" href="css/fonts.css">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <!-- Local inline icon sprite: no icon fonts, no CDN, no external images. -->
+  <svg class="svg-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s7-6.1 7-11.5A7 7 0 0 0 5 9.5C5 14.9 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.3"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><path d="M4 8h16v12H4zM2.5 4.5h19V8h-19zM9.5 12h5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.3L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M4 13a8 8 0 0 0 14.3 4.3L20 15.5"/><path d="M20 20v-4.5h-4.5"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h9a7 7 0 0 1 7 7v4"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H5v16h5"/><path d="M14 8l4 4-4 4"/><path d="M18 12H9"/></symbol>
+    <symbol id="i-quill" viewBox="0 0 24 24"><path d="M20.2 3.8a5.5 5.5 0 0 0-7.8 0L5 11.2V19h7.8l7.4-7.4a5.5 5.5 0 0 0 0-7.8z"/><path d="M16 8L5 19"/><path d="M9 14h5"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a18 18 0 0 1-3.2 4.1"/><path d="M6.5 6.7C3.9 8.6 2 12 2 12s3.6 7 10 7c1.5 0 2.9-.4 4.2-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5 10-11"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2L12 3z"/><path d="M12 9.5v5"/><path d="M12 17.5v.1"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M2.5 20v-1.5a6.5 6.5 0 0 1 13 0V20"/><path d="M16 5.2a3.2 3.2 0 0 1 0 6.2"/><path d="M17.5 14.3a6 6 0 0 1 4 5.7V20"/></symbol>
+    <symbol id="i-install" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/></symbol>
+  </svg>
+
+  <a class="skip-link" href="#main-content">Перейти к содержимому</a>
+
+  <div id="boot" class="boot" role="status" aria-live="polite">
+    <div class="boot__inner">
+      <img class="boot__mark" src="assets/brand/rose-symbol.svg" width="84" height="84" alt="">
+      <p class="boot__brand">The Rescue</p>
+      <span class="spinner spinner--gold" aria-hidden="true"></span>
+      <span class="boot__text">Открываем двери сообщества…</span>
+    </div>
+  </div>
+
+  <noscript>
+    <div class="noscript">Для работы The Rescue включите JavaScript в браузере.</div>
+  </noscript>
+
+  <!-- ===================================================================== -->
+  <!-- Landing + auth                                                        -->
+  <!-- ===================================================================== -->
+  <section id="auth-view" class="auth" hidden aria-labelledby="auth-hero-title">
+    <div class="auth-brand">
+      <img class="auth-brand__watermark" src="assets/brand/rose-symbol.svg" alt="" aria-hidden="true" width="760" height="760">
+      <div class="auth-brand__inner">
+        <div class="brand-lockup">
+          <img class="brand-lockup__mark" src="assets/brand/rose-mark.png" width="60" height="60" alt="">
+          <div class="brand-lockup__text">
+            <span class="brand-lockup__overline">Project</span>
+            <span class="brand-lockup__name">The Rescue</span>
+          </div>
+        </div>
+        <p class="auth-brand__kicker">Ролевая платформа Сумеречного мира</p>
+        <h1 id="auth-hero-title" class="auth-brand__title">Там, где заканчивается обыденность, начинается <span class="auth-brand__accent">история.</span></h1>
+        <p class="auth-brand__lead">Локации сообщества, архивные хроники и живые обсуждения — в одном тихом месте для тех, кто играет, пишет и помнит.</p>
+        <ul class="auth-brand__features" aria-label="Возможности платформы">
+          <li><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></span><span><strong>Локации</strong> — от архива VK до новых миров, созданных вами</span></li>
+          <li><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-reply"/></svg></span><span><strong>Разговоры</strong> — вложенные ответы и цитаты, в которых легко не потеряться</span></li>
+          <li><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-install"/></svg></span><span><strong>С собой</strong> — установите как приложение на компьютер или телефон</span></li>
+        </ul>
+        <div class="auth-brand__motto" aria-hidden="true"><span></span><svg class="icon"><use href="#i-spark"/></svg><span></span></div>
+      </div>
+    </div>
+
+    <div class="auth-panel">
+      <div class="auth-card">
+        <div class="auth-card__head">
+          <p class="eyebrow">Добро пожаловать</p>
+          <h2 id="auth-card-title" class="auth-card__title">Вход в The Rescue</h2>
+          <p id="auth-card-sub" class="auth-card__sub">Войдите, чтобы читать ленты локаций, отвечать и открывать новые места.</p>
+        </div>
+
+        <div class="auth-tabs" role="tablist" aria-label="Вход или регистрация">
+          <button type="button" class="auth-tab is-active" id="tab-signin" role="tab" aria-selected="true" aria-controls="auth-form" data-mode="signin">Вход</button>
+          <button type="button" class="auth-tab" id="tab-signup" role="tab" aria-selected="false" aria-controls="auth-form" tabindex="-1" data-mode="signup">Регистрация</button>
+        </div>
+
+        <form id="auth-form" class="auth-form" role="tabpanel" aria-labelledby="tab-signin" novalidate>
+          <div id="auth-notice" class="notice notice--info" role="status" hidden></div>
+          <div id="auth-form-error" class="form-error" role="alert" hidden></div>
+
+          <div class="field" id="field-name" hidden>
+            <label class="field__label" for="auth-name">Имя для сообщества</label>
+            <input class="input" id="auth-name" name="display_name" type="text" maxlength="80" autocomplete="nickname" placeholder="Например, Элиан" aria-describedby="auth-name-hint auth-name-error">
+            <p class="field__hint" id="auth-name-hint">Это имя увидят другие участники. Можно оставить пустым — возьмём часть адреса почты.</p>
+            <p class="field__error" id="auth-name-error" hidden></p>
+          </div>
+
+          <div class="field">
+            <label class="field__label" for="auth-email">Электронная почта</label>
+            <input class="input" id="auth-email" name="email" type="email" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@example.com" required aria-describedby="auth-email-error">
+            <p class="field__error" id="auth-email-error" hidden></p>
+          </div>
+
+          <div class="field">
+            <label class="field__label" for="auth-password">Пароль</label>
+            <div class="password-wrap">
+              <input class="input input--password" id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="Введите пароль" required minlength="6" aria-describedby="auth-password-hint auth-password-error">
+              <button type="button" class="password-toggle" id="password-toggle" aria-label="Показать пароль" aria-pressed="false" aria-controls="auth-password">
+                <svg class="icon icon--eye-on" aria-hidden="true"><use href="#i-eye"/></svg>
+                <svg class="icon icon--eye-off" aria-hidden="true"><use href="#i-eye-off"/></svg>
+              </button>
+            </div>
+            <p class="field__hint" id="auth-password-hint" hidden>Минимум 6 символов.</p>
+            <p class="field__error" id="auth-password-error" hidden></p>
+          </div>
+
+          <div id="signup-note" class="notice notice--paper" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>
+            <p id="signup-note-text">После регистрации на указанную почту придёт письмо со ссылкой для подтверждения. Войти можно будет после перехода по этой ссылке.</p>
+          </div>
+
+          <button type="submit" class="btn btn-primary btn-lg btn-block" id="auth-submit">
+            <span class="spinner spinner--btn" aria-hidden="true"></span>
+            <span data-btn-label>Войти</span>
+          </button>
+          <p class="auth-form__switch" id="auth-switch-hint">Впервые в The Rescue? <button type="button" class="link-btn" id="auth-switch-link">Создать аккаунт</button></p>
+        </form>
+
+        <div class="auth-divider" aria-hidden="true"><span>или</span></div>
+
+        <div class="auth-vk" id="auth-vk">
+          <button type="button" class="btn btn-vk btn-block" id="vk-login-btn" aria-describedby="vk-note" disabled>
+            <span class="vk-badge" aria-hidden="true">VK</span>
+            <span data-vk-label>Войти через VK ID</span>
+            <span class="chip chip--soon" id="vk-soon-chip">скоро</span>
+          </button>
+          <p class="auth-vk__note" id="vk-note">Вход через VK ID подключается. Пока используйте почту и пароль.</p>
+        </div>
+
+        <p class="auth-card__foot">The Rescue — независимая ролевая платформа сообщества.</p>
+      </div>
+      <p class="auth-copy">© 2026 The Rescue · Ролевое сообщество</p>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- Authenticated workspace                                               -->
+  <!-- ===================================================================== -->
+  <div id="app-view" class="app" hidden>
+    <div id="embedded-bar" class="embedded-bar" hidden>
+      <a class="embedded-back" id="embedded-back" href="../index.html#/locations">← К приложению</a>
+      <span class="embedded-bar__note">The Rescue · режим приложения</span>
+    </div>
+    <header class="topbar">
+      <div class="topbar__inner">
+        <div class="topbar__left">
+          <button type="button" class="icon-btn topbar__menu" id="catalog-toggle" aria-controls="catalog" aria-expanded="false" aria-label="Открыть каталог локаций">
+            <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
+          </button>
+          <a class="brand" id="brand-home" href="#/" aria-label="The Rescue — на главную локацию">
+            <img class="brand__mark" src="assets/brand/rose-symbol.svg" width="40" height="40" alt="">
+            <span class="brand__text">
+              <span class="brand__name">The Rescue</span>
+              <span class="brand__sub">ролевая платформа</span>
+            </span>
+          </a>
+        </div>
+        <div class="topbar__right">
+          <button type="button" class="btn btn-ghost btn-sm topbar__install" id="install-btn" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-install"/></svg>
+            <span>Установить</span>
+          </button>
+          <div class="user-chip" id="user-chip" title="Вы вошли в аккаунт">
+            <span class="avatar avatar--sm" id="user-avatar" aria-hidden="true">У</span>
+            <span class="user-chip__text">
+              <span class="user-chip__name" id="user-name">Участник</span>
+              <span class="user-chip__role">участник сообщества</span>
+            </span>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm topbar__logout" id="logout-btn">
+            <svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>
+            <span data-btn-label>Выйти</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="shell">
+      <aside class="catalog" id="catalog" aria-label="Каталог локаций">
+        <div class="catalog__inner">
+          <div class="catalog__head">
+            <div>
+              <p class="eyebrow">Пространство мира</p>
+              <h2 class="catalog__title">Локации <span class="catalog__count" id="locations-count">0</span></h2>
+            </div>
+            <button type="button" class="icon-btn catalog__close" id="catalog-close" aria-label="Закрыть каталог">
+              <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+            </button>
+          </div>
+
+          <div class="catalog__search">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="catalog-search" type="search" placeholder="Найти локацию или регион…" aria-label="Поиск по локациям" autocomplete="off" spellcheck="false">
+          </div>
+
+          <button type="button" class="btn btn-outline btn-block catalog__new" id="new-location-btn">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+            <span>Новая локация</span>
+          </button>
+
+          <div id="catalog-error" class="inline-alert inline-alert--compact" role="alert" hidden>
+            <span id="catalog-error-text"></span>
+            <button type="button" class="link-btn" id="catalog-retry-btn">Повторить</button>
+          </div>
+
+          <div id="catalog-list" class="catalog__list" aria-label="Список локаций"></div>
+        </div>
+      </aside>
+      <button type="button" class="scrim" id="catalog-scrim" tabindex="-1" aria-label="Закрыть каталог"></button>
+
+      <main id="main-content" class="main" tabindex="-1">
+        <div id="location-view" class="view" hidden></div>
+
+        <div id="main-loading" class="main-state" role="status" aria-live="polite">
+          <div class="main-state__ornament"><span class="spinner spinner--oxblood" aria-hidden="true"></span></div>
+          <h1 class="main-state__title">Загружаем локации…</h1>
+          <p class="main-state__text">Ещё мгновение — и откроются двери.</p>
+        </div>
+
+        <div id="main-error" class="main-state" role="alert" hidden>
+          <div class="main-state__ornament main-state__ornament--error"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg></div>
+          <h1 class="main-state__title">Не удалось загрузить локации</h1>
+          <p class="main-state__text" id="main-error-text">Проверьте подключение к интернету и попробуйте ещё раз.</p>
+          <button type="button" class="btn btn-primary" id="main-retry-btn"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span>Повторить</span></button>
+        </div>
+
+        <div id="main-empty" class="main-state" hidden>
+          <div class="main-state__ornament"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></div>
+          <h1 class="main-state__title">Здесь ещё нет локаций</h1>
+          <p class="main-state__text">Откройте первое место для историй сообщества — дайте ему имя, регион и пару строк описания.</p>
+          <button type="button" class="btn btn-primary" id="main-create-btn"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Создать локацию</span></button>
+        </div>
+
+        <div id="main-missing" class="main-state" hidden>
+          <div class="main-state__ornament"><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg></div>
+          <h1 class="main-state__title">Локация не найдена</h1>
+          <p class="main-state__text">Возможно, ссылка устарела или локацию перенесли. Выберите другую в каталоге слева.</p>
+          <button type="button" class="btn btn-primary" id="main-missing-home-btn"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg><span>К первой локации</span></button>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- Create location dialog                                                -->
+  <!-- ===================================================================== -->
+  <dialog id="create-dialog" class="dialog" aria-labelledby="create-title" aria-describedby="create-intro">
+    <div class="dialog__panel">
+      <div class="dialog__head">
+        <div>
+          <p class="eyebrow">Новое место</p>
+          <h2 id="create-title" class="dialog__title">Создать локацию</h2>
+        </div>
+        <button type="button" class="icon-btn dialog__close" id="create-close" aria-label="Закрыть окно">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <p id="create-intro" class="dialog__intro">Локация сразу появится в каталоге и станет доступна всем участникам. Регион можно не указывать.</p>
+
+      <form id="create-form" class="dialog__form" novalidate>
+        <div id="create-form-error" class="form-error" role="alert" hidden></div>
+
+        <div class="field">
+          <div class="field__row">
+            <label class="field__label" for="create-title-input">Название локации</label>
+            <span class="field__count" id="create-title-count" aria-hidden="true">0 / 200</span>
+          </div>
+          <input class="input" id="create-title-input" name="title" type="text" maxlength="200" autocomplete="off" placeholder="Например, «Затонувший театр»" required aria-describedby="create-title-error">
+          <p class="field__error" id="create-title-error" hidden></p>
+        </div>
+
+        <div class="field">
+          <div class="field__row">
+            <label class="field__label" for="create-region-input">Регион <span class="field__optional">необязательно</span></label>
+            <span class="field__count" id="create-region-count" aria-hidden="true">0 / 200</span>
+          </div>
+          <input class="input" id="create-region-input" name="region" type="text" maxlength="200" autocomplete="off" placeholder="Например, «Иллиор · Сумеречный мир»" aria-describedby="create-region-error">
+          <p class="field__error" id="create-region-error" hidden></p>
+        </div>
+
+        <div class="field">
+          <div class="field__row">
+            <label class="field__label" for="create-description-input">Описание</label>
+            <span class="field__count" id="create-description-count" aria-hidden="true">0 / 5000</span>
+          </div>
+          <textarea class="input textarea" id="create-description-input" name="description" rows="5" maxlength="5000" placeholder="Какое это место, кто здесь живёт и какие истории в нём возможны?" required aria-describedby="create-description-error"></textarea>
+          <p class="field__error" id="create-description-error" hidden></p>
+        </div>
+
+        <div class="dialog__actions">
+          <button type="button" class="btn btn-ghost" id="create-cancel">Отмена</button>
+          <button type="submit" class="btn btn-primary" id="create-submit">
+            <span class="spinner spinner--btn" aria-hidden="true"></span>
+            <svg class="icon icon--idle" aria-hidden="true"><use href="#i-plus"/></svg>
+            <span data-btn-label>Создать локацию</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
