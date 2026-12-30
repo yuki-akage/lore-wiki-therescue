@@ -1,0 +1,163 @@
+/**
+ * Lightweight Supabase REST (PostgREST) client built on fetch.
+ *
+ * Every request carries the public `apikey` header. Authenticated requests add
+ * `Authorization: Bearer <access_token>` from the auth adapter and transparently
+ * refresh once on HTTP 401. Nothing here logs headers, bodies or tokens.
+ */
+import { ApiError, AuthError } from './errors.js';
+import { normalizeLocations, normalizePost, normalizePosts } from './model.js';
+
+const MAX_ROWS = 1000;
+
+function isAbort(error) {
+  return error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+
+export class RescueApi {
+  constructor({ config, auth, fetchImpl = globalThis.fetch, now = () => Date.now() } = {}) {
+    this.config = config;
+    this.auth = auth;
+    // Bind native fetch to the global scope (calling it as this.fetchImpl(url)
+    // would otherwise throw "Illegal invocation" in browsers).
+    this.fetchImpl = typeof fetchImpl === 'function' ? fetchImpl.bind(globalThis) : null;
+    this.now = now;
+    this.baseUrl = String(config?.supabaseUrl || '').replace(/\/+$/, '');
+    this.apiKey = config?.supabaseKey || '';
+    this.timeoutMs = config?.requestTimeoutMs || 20000;
+    this.lastCall = null;
+  }
+
+  async _fetch(url, init) {
+    if (typeof this.fetchImpl !== 'function') throw new ApiError('fetch unavailable', { status: 0, code: 'network_error', kind: 'network' });
+    try {
+      const options = { ...init };
+      if (AbortSignal && typeof AbortSignal.timeout === 'function') options.signal = AbortSignal.timeout(this.timeoutMs);
+      return await this.fetchImpl(url, options);
+    } catch (error) {
+      if (isAbort(error)) throw new ApiError('timeout', { status: 0, code: 'timeout', kind: 'timeout' });
+      throw new ApiError('network_error', { status: 0, code: 'network_error', kind: 'network' });
+    }
+  }
+
+  async _request(path, { method = 'GET', body, auth = true, retry = true, headers: extra = {} } = {}) {
+    let token = null;
+    if (auth) {
+      token = await this.auth.getAccessToken();
+      if (!token) throw new AuthError('not authenticated', { status: 401, code: 'session_expired', kind: 'auth' });
+    }
+    const url = `${this.baseUrl}${path}`;
+    const buildInit = () => {
+      const headers = { apikey: this.apiKey, Accept: 'application/json', ...extra };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const init = { method, headers };
+      if (body !== undefined) init.body = JSON.stringify(body);
+      return init;
+    };
+    this.lastCall = { method, path: path.split('?')[0] };
+    let res = await this._fetch(url, buildInit());
+    if (res.status === 401 && auth && retry) {
+      let fresh = null;
+      try {
+        fresh = await this.auth.getAccessToken({ forceRefresh: true });
+      } catch (error) {
+        if (error && error.kind === 'auth') throw new AuthError('session expired', { status: 401, code: 'session_expired', kind: 'auth', sentinel: 'session_expired' });
+        throw error;
+      }
+      if (!fresh) throw new AuthError('session expired', { status: 401, code: 'session_expired', kind: 'auth', sentinel: 'session_expired' });
+      token = fresh;
+      res = await this._fetch(url, buildInit());
+    }
+    const text = await res.text();
+    let data = null;
+    if (text) { try { data = JSON.parse(text); } catch { data = null; } }
+    if (!res.ok) {
+      if (res.status === 401 && auth) {
+        throw new AuthError('session expired', { status: 401, code: 'session_expired', kind: 'auth', sentinel: 'session_expired' });
+      }
+      const code = data?.error_code || data?.code || null;
+      const rawMessage = typeof data?.message === 'string' ? data.message : (typeof data?.msg === 'string' ? data.msg : (text || `HTTP ${res.status}`));
+      const sentinel = /^[a-z0-9_]{3,64}$/.test(rawMessage) ? rawMessage : null;
+      let kind = 'api';
+      if (res.status === 429) kind = 'rate_limit';
+      else if (res.status >= 500) kind = 'server';
+      throw new ApiError(rawMessage.slice(0, 300), { status: res.status, code, kind, sentinel });
+    }
+    return data;
+  }
+
+  async listLocations() {
+    const query = `select=*&limit=${MAX_ROWS}`;
+    const data = await this._request(`/rest/v1/locations?${query}`);
+    if (!Array.isArray(data)) throw new ApiError('unexpected locations payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    return normalizeLocations(data);
+  }
+
+  /**
+   * Fetch complete feed history. Reads pages of MAX_ROWS so locations with
+   * more than 1000 posts stay fully accessible. One page is enough for all
+   * current VK-imported locations (the largest has 32 recent posts).
+   */
+  async listPosts(locationId) {
+    const id = encodeURIComponent(String(locationId));
+    const rows = [];
+    for (let offset = 0; ; offset += MAX_ROWS) {
+      const query = `select=*&location_id=eq.${id}&order=created_at.asc,id.asc&limit=${MAX_ROWS}&offset=${offset}`;
+      const data = await this._request(`/rest/v1/post_feed?${query}`);
+      if (!Array.isArray(data)) throw new ApiError('unexpected feed payload', { status: 502, code: 'bad_payload', kind: 'server' });
+      rows.push(...data);
+      if (data.length < MAX_ROWS) break;
+    }
+    return normalizePosts(rows);
+  }
+
+  /**
+   * Cheap background update: only rows at/after the newest timestamp already
+   * known to this client. `gte` (not `gt`) deliberately includes the cursor
+   * row(s), so equal timestamps are never missed; mergePosts deduplicates by id.
+   * A rare burst larger than MAX_ROWS is read page by page without truncation.
+   */
+  async listPostsSince(locationId, sinceIso) {
+    const id = encodeURIComponent(String(locationId));
+    const since = String(sinceIso || '');
+    if (!since || Number.isNaN(Date.parse(since))) throw new ApiError('invalid feed cursor', { status: 0, code: 'bad_cursor', kind: 'api' });
+    const rows = [];
+    for (let offset = 0; ; offset += MAX_ROWS) {
+      const query = `select=*&location_id=eq.${id}&created_at=gte.${encodeURIComponent(since)}&order=created_at.asc,id.asc&limit=${MAX_ROWS}&offset=${offset}`;
+      const data = await this._request(`/rest/v1/post_feed?${query}`);
+      if (!Array.isArray(data)) throw new ApiError('unexpected feed payload', { status: 502, code: 'bad_payload', kind: 'server' });
+      rows.push(...data);
+      if (data.length < MAX_ROWS) break;
+    }
+    return normalizePosts(rows);
+  }
+
+  /** Calls public.publish_post; returns the returned post_feed row or null. */
+  async publishPost({ locationId, body, replyToPostId = null, clientGuid }) {
+    const payload = {
+      p_location_id: locationId,
+      p_body: body,
+      p_reply_to_post_id: replyToPostId ?? null,
+      p_client_guid: clientGuid ?? null,
+    };
+    const data = await this._request('/rest/v1/rpc/publish_post', { method: 'POST', body: payload });
+    const row = Array.isArray(data) ? data[0] : data;
+    return normalizePost(row);
+  }
+
+  /** Calls public.create_location; returns the normalized locations row or null. */
+  async createLocation({ title, region = '', description = '' }) {
+    const payload = {
+      p_title: String(title ?? '').trim(),
+      p_region: String(region ?? '').trim(),
+      p_description: String(description ?? '').trim(),
+    };
+    const data = await this._request('/rest/v1/rpc/create_location', { method: 'POST', body: payload });
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row) return null;
+    return normalizeLocations([row])[0] || null;
+  }
+}
+
+export default RescueApi;
