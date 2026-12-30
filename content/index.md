@@ -126,7 +126,7 @@ title: Главная
   font-size: .9rem;
   line-height: 1.55;
 }
-.lore-roleplay-action {
+.lore-roleplay a.lore-roleplay-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -149,24 +149,24 @@ title: Главная
   text-shadow: 0 1px 0 rgba(255, 255, 255, .30);
   transition: transform .18s ease, box-shadow .18s ease, filter .18s ease;
 }
-.lore-roleplay-action span[aria-hidden="true"] {
+.lore-roleplay a.lore-roleplay-action span[aria-hidden="true"] {
   display: inline-block;
   font-size: 1.28em;
   line-height: 1;
   transition: transform .18s ease;
 }
-.lore-roleplay-action:hover {
+.lore-roleplay a.lore-roleplay-action:hover {
   color: #291018 !important;
   filter: brightness(1.055);
   transform: translateY(-2px);
   box-shadow: 0 11px 26px rgba(236, 164, 73, .33), 0 4px 0 #9a602d;
 }
-.lore-roleplay-action:hover span[aria-hidden="true"] { transform: translateX(.22rem); }
-.lore-roleplay-action:active {
+.lore-roleplay a.lore-roleplay-action:hover span[aria-hidden="true"] { transform: translateX(.22rem); }
+.lore-roleplay a.lore-roleplay-action:active {
   transform: translateY(1px);
   box-shadow: 0 4px 12px rgba(236, 164, 73, .24), 0 1px 0 #9a602d;
 }
-.lore-roleplay-action:focus-visible {
+.lore-roleplay a.lore-roleplay-action:focus-visible {
   outline: 3px solid #fff2c4;
   outline-offset: 3px;
 }
@@ -188,7 +188,7 @@ title: Главная
   .lore-roleplay-kicker { grid-column: 1; grid-row: 1; }
   .lore-roleplay-title { grid-column: 1; grid-row: 2; }
   .lore-roleplay-text { grid-column: 1; grid-row: 3; }
-  .lore-roleplay-action {
+  .lore-roleplay a.lore-roleplay-action {
     grid-column: 2;
     grid-row: 1 / span 3;
     align-self: center;
@@ -201,7 +201,7 @@ title: Главная
 }
 @media (max-width: 760px) {
   .lore-roleplay { margin: 1.5rem 0 .9rem; padding: 1rem 1.05rem .95rem 1.25rem; }
-  .lore-roleplay-action { width: 100%; margin-top: .9rem; padding: .98rem 1.2rem; font-size: 1.18rem; }
+  .lore-roleplay a.lore-roleplay-action { width: 100%; margin-top: .9rem; padding: .98rem 1.2rem; font-size: 1.18rem; }
 }
 </style>
 
