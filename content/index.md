@@ -85,7 +85,7 @@ title: Главная
 .lore-roleplay {
   position: relative;
   overflow: hidden;
-  margin: 1.7rem 0 2rem;
+  margin: 2rem 0 1rem;
   padding: 1.6rem 1.75rem 1.5rem;
   color: #fff5e8;
   background:
@@ -160,14 +160,6 @@ title: Главная
 }
 </style>
 
-<div class="lore-roleplay" role="region" aria-label="Ролевая площадка The Rescue">
-  <div class="lore-roleplay-kicker">Project «The Rescue» · ролевая площадка</div>
-  <h3 class="lore-roleplay-title">Обсуждения теперь можно вести здесь</h3>
-  <p class="lore-roleplay-text">567 постов из обсуждений локаций за последние три года уже перенесены. Создавайте новые локации, публикуйте посты и отвечайте конкретным авторам — с компьютера и телефона в одной общей базе.</p>
-  <a class="lore-roleplay-action" href="./static/roleplay/"><span>Войти в ролевую The Rescue</span><span aria-hidden="true">→</span></a>
-  <p class="lore-roleplay-note">Вход и регистрация по e-mail и паролю. Открывается в браузере компьютера или телефона; можно установить как приложение. Тексты и аккаунты хранятся в защищённой базе сообщества.</p>
-</div>
-
 <div class="lore-tags">
   <span>Project «The Rescue»</span>
   <span class="lore-tag">РОЛЕВАЯ ИГРА</span>
@@ -198,4 +190,12 @@ title: Главная
   <a href="./Персонажи" class="lore-btn">Персонажи</a>
   <a href="./Бестиарий" class="lore-btn">Бестиарий</a>
   <a href="./Карта" class="lore-btn">Карта</a>
+</div>
+
+<div class="lore-roleplay" role="region" aria-label="Ролевая площадка The Rescue">
+  <div class="lore-roleplay-kicker">The Rescue · ролевая площадка</div>
+  <h3 class="lore-roleplay-title">Знакомые стены, новые истории</h3>
+  <p class="lore-roleplay-text">Прежние разговоры никуда не исчезли: 567 постов за последние три года уже перенесены. Можно снова заглянуть в знакомую таверну, отыскать место, где вы ещё не бывали, или открыть своё. А там и до ответа старому собеседнику недалеко.</p>
+  <a class="lore-roleplay-action" href="./static/roleplay/"><span>Войти в игру</span><span aria-hidden="true">→</span></a>
+  <p class="lore-roleplay-note">Понадобятся почта и пароль. Заходите с компьютера или телефона: новые записи сразу увидят остальные игроки.</p>
 </div>
