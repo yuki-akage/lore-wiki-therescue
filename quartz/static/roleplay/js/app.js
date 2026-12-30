@@ -226,6 +226,12 @@ function bindStaticEvents() {
   });
 }
 
+function authRedirectNotice(reason) {
+  if (reason === 'expired_link') return 'Ссылка из письма уже устарела или была использована. Если почта уже подтверждена, просто войдите с паролем. Если нет — попробуйте зарегистрироваться ещё раз, чтобы получить новое письмо.';
+  if (reason === 'temporarily_unavailable') return 'Не удалось связаться с сервером, чтобы завершить вход по ссылке. Попробуйте войти с почтой и паролем.';
+  return 'Не удалось завершить вход по ссылке из письма. Войдите с почтой и паролем; если почта ещё не подтверждена, попробуйте зарегистрироваться ещё раз, чтобы получить новое письмо.';
+}
+
 async function init() {
   cacheStaticDom();
   buildLocationView();
@@ -247,6 +253,17 @@ async function init() {
     setupServiceWorker();
   }
 
+  // Supabase returns an e-mail confirmation / magic link as an implicit-flow
+  // session in the URL fragment. Consume and validate it before restoring any
+  // older local session, then immediately remove tokens from the address bar.
+  let redirectOutcome = { handled: false };
+  try {
+    redirectOutcome = await auth.acceptAuthRedirect(window.location.hash);
+  } catch {
+    redirectOutcome = { handled: true, status: 'error', reason: 'temporarily_unavailable' };
+  }
+  if (redirectOutcome.handled) replaceHashSilently('');
+
   // Learn whether signup really requires e-mail confirmation (non-blocking).
   auth.fetchServerSettings().then((settings) => {
     if (settings && typeof settings.mailer_autoconfirm === 'boolean') {
@@ -262,7 +279,15 @@ async function init() {
     restored = null;
   }
   if (restored) enterApp(restored);
-  else showAuthScreen();
+  else {
+    showAuthScreen();
+    if (redirectOutcome.handled && redirectOutcome.status === 'error') {
+      showAuthNotice(authRedirectNotice(redirectOutcome.reason), 'warning');
+    }
+  }
+  if (restored && redirectOutcome.handled && redirectOutcome.status === 'signed_in') {
+    showToast('Почта подтверждена. Добро пожаловать в The Rescue!');
+  }
 }
 
 function showAuthScreen() {

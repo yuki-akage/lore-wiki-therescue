@@ -193,6 +193,71 @@ export class GoTrueAuthAdapter {
     return this.getPublicUser();
   }
 
+  /**
+   * Consume the result of an e-mail confirmation / magic-link redirect.
+   *
+   * Supabase Auth returns its implicit-flow session in the URL fragment:
+   *   #access_token=…&refresh_token=…&expires_in=3600&token_type=bearer&type=signup
+   * Our custom client does not run supabase-js, so nothing used to save that
+   * session after the user clicked the e-mail link. Validate the access token
+   * against GoTrue, persist the session exactly like password sign-in, and
+   * return only non-sensitive status to the UI. Tokens are never logged or
+   * returned; the caller removes them from the address bar afterwards.
+   * Error fragments are reduced to a small local reason code (no reflected
+   * server text is rendered).
+   */
+  async acceptAuthRedirect(rawHash) {
+    const fragment = String(rawHash || '').replace(/^#/, '');
+    if (!fragment || fragment.startsWith('/')) return { handled: false };
+    let params;
+    try { params = new URLSearchParams(fragment); } catch { return { handled: false }; }
+    const authError = params.get('error') || params.get('error_code') || params.get('error_description');
+    const hasToken = params.has('access_token') || params.has('refresh_token');
+    if (!authError && !hasToken) return { handled: false };
+
+    if (authError) {
+      const code = String(params.get('error_code') || params.get('error') || '').toLowerCase();
+      const description = String(params.get('error_description') || '').toLowerCase();
+      let reason = 'cancelled';
+      if (code === 'otp_expired' || code === 'email_link_expired' || /expired|invalid|otp/.test(description)) reason = 'expired_link';
+      else if (/server|temporar|unavailable|timeout/.test(code + ' ' + description)) reason = 'temporarily_unavailable';
+      else if (code === 'access_denied' || code === 'signup_disabled' || code === 'email_provider_disabled') reason = 'invalid_link';
+      return { handled: true, status: 'error', reason };
+    }
+
+    const accessToken = params.get('access_token') || '';
+    const refreshToken = params.get('refresh_token') || '';
+    if (!accessToken || !refreshToken || accessToken.length > 16384 || refreshToken.length > 16384) {
+      return { handled: true, status: 'error', reason: 'invalid_link' };
+    }
+    let user;
+    try {
+      user = await this._authFetch('/auth/v1/user', { method: 'GET', token: accessToken });
+    } catch (error) {
+      const reason = error && (error.kind === 'auth' || error.status === 400 || error.status === 401 || error.status === 403)
+        ? 'invalid_link'
+        : 'temporarily_unavailable';
+      return { handled: true, status: 'error', reason };
+    }
+    if (!user || typeof user.id !== 'string' || !user.id) return { handled: true, status: 'error', reason: 'invalid_link' };
+    const now = this.now();
+    const expiresIn = Number(params.get('expires_in'));
+    const expiresAt = Number.isFinite(expiresIn) && expiresIn > 0 ? now + expiresIn * 1000 : now + 3600 * 1000;
+    const session = this._sessionFromResponse({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      // _sessionFromResponse treats `expires_at` as epoch seconds.
+      expires_at: Math.floor(expiresAt / 1000),
+      user,
+    });
+    if (!session) return { handled: true, status: 'error', reason: 'invalid_link' };
+    this._session = session;
+    this._loaded = true;
+    this._persist();
+    this._emit('SIGNED_IN', { user: this.getPublicUser() });
+    return { handled: true, status: 'signed_in', user: this.getPublicUser() };
+  }
+
   /** Single-flight refresh. Invalid/revoked refresh tokens clear the session. */
   async refresh() {
     this._load();
