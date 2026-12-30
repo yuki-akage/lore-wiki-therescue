@@ -180,6 +180,10 @@ function bindStaticEvents() {
   dom.passwordToggle.addEventListener('click', onPasswordToggle);
   dom.authForm.addEventListener('submit', onAuthSubmit);
   dom.authForm.addEventListener('input', onAuthInput);
+  document.getElementById('auth-forgot-btn')?.addEventListener('click', onForgotPasswordClick);
+  document.getElementById('recovery-form')?.addEventListener('submit', onRecoverySubmit);
+  document.getElementById('recovery-close')?.addEventListener('click', closeRecoveryDialog);
+  document.getElementById('recovery-later')?.addEventListener('click', closeRecoveryDialog);
   dom.vkLoginBtn.addEventListener('click', onVkLoginClick);
 
   // Catalog & shell
@@ -286,7 +290,12 @@ async function init() {
     }
   }
   if (restored && redirectOutcome.handled && redirectOutcome.status === 'signed_in') {
-    showToast('Почта подтверждена. Добро пожаловать в The Rescue!');
+    if (redirectOutcome.flow === 'recovery') {
+      openRecoveryDialog();
+      showToast('Ссылка подтверждена. Осталось придумать новый пароль.');
+    } else {
+      showToast('Почта подтверждена. Добро пожаловать в The Rescue!');
+    }
   }
 }
 
@@ -339,6 +348,8 @@ function updateAuthCopy() {
   if (!state.auth.submitting) label.textContent = copy.submit;
   dom.authSwitchHint.firstChild.textContent = `${copy.hint} `;
   dom.authSwitchLink.textContent = copy.link;
+  const forgotWrap = document.getElementById('auth-forgot-wrap');
+  if (forgotWrap) forgotWrap.hidden = state.auth.mode !== 'signin';
   updateSignupNote();
 }
 
@@ -510,6 +521,87 @@ async function onAuthSubmit(event) {
     setAuthBusy(false);
     dom.authFormError.textContent = humanizeError(error, mode === 'signin' ? 'signin' : 'signup');
     dom.authFormError.hidden = false;
+  }
+}
+
+async function onForgotPasswordClick() {
+  if (state.auth.mode !== 'signin' || state.auth.submitting) return;
+  const email = dom.authEmail.value.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    setFieldError(dom.authEmail, dom.authEmailError, 'Введите адрес почты, на который зарегистрирован аккаунт.');
+    dom.authEmail.focus();
+    return;
+  }
+  const button = document.getElementById('auth-forgot-btn');
+  dom.authFormError.hidden = true;
+  clearAuthNotice();
+  if (button) { button.disabled = true; button.textContent = 'Отправляем…'; }
+  try {
+    await auth.requestPasswordReset(email);
+    setAuthMode('signin', { preserveNotice: true });
+    dom.authEmail.value = email;
+    showAuthNotice(`Если аккаунт с адресом ${email} существует, мы отправили на него письмо для восстановления. Перейдите по ссылке из письма и задайте новый пароль. Если письма нет, проверьте «Спам» или попробуйте позже.`, 'info');
+  } catch (error) {
+    dom.authFormError.textContent = humanizeError(error, 'signin');
+    dom.authFormError.hidden = false;
+  } finally {
+    if (button) { button.disabled = false; button.textContent = 'Забыли пароль?'; }
+  }
+}
+
+function setRecoveryFieldError(input, errorNode, message) {
+  input.setAttribute('aria-invalid', message ? 'true' : 'false');
+  errorNode.textContent = message;
+  errorNode.hidden = !message;
+}
+
+function openRecoveryDialog() {
+  const dialog = document.getElementById('recovery-dialog');
+  if (!dialog || dialog.open) return;
+  for (const id of ['recovery-password', 'recovery-confirm']) {
+    const input = document.getElementById(id); input.value = ''; input.removeAttribute('aria-invalid');
+  }
+  for (const id of ['recovery-password-error', 'recovery-confirm-error']) {
+    const error = document.getElementById(id); error.hidden = true; error.textContent = '';
+  }
+  document.getElementById('recovery-form-error').hidden = true;
+  dialog.showModal();
+  document.getElementById('recovery-password').focus();
+}
+
+function closeRecoveryDialog() {
+  const dialog = document.getElementById('recovery-dialog');
+  if (dialog && dialog.open) dialog.close();
+}
+
+async function onRecoverySubmit(event) {
+  event.preventDefault();
+  const dialog = document.getElementById('recovery-dialog');
+  const password = document.getElementById('recovery-password');
+  const confirm = document.getElementById('recovery-confirm');
+  const passwordError = document.getElementById('recovery-password-error');
+  const confirmError = document.getElementById('recovery-confirm-error');
+  const formError = document.getElementById('recovery-form-error');
+  const submit = document.getElementById('recovery-submit');
+  if (!dialog || submit.disabled) return;
+  formError.hidden = true;
+  const tooShort = password.value.length < LIMITS.passwordMin;
+  const mismatch = !tooShort && password.value !== confirm.value;
+  setRecoveryFieldError(password, passwordError, tooShort ? `Пароль должен содержать не менее ${LIMITS.passwordMin} символов.` : '');
+  setRecoveryFieldError(confirm, confirmError, !password.value ? 'Повторите новый пароль.' : (mismatch ? 'Пароли не совпадают.' : ''));
+  if (tooShort || !password.value || mismatch) { (tooShort || !password.value ? password : confirm).focus(); return; }
+  setBusy(submit, true, 'Сохраняем…', 'Сохранить пароль');
+  try {
+    await auth.updatePassword(password.value);
+    password.value = '';
+    confirm.value = '';
+    setBusy(submit, false, 'Сохраняем…', 'Сохранить пароль');
+    dialog.close();
+    showToast('Пароль обновлён. В следующий раз входите с новым паролем.');
+  } catch (error) {
+    setBusy(submit, false, 'Сохраняем…', 'Сохранить пароль');
+    formError.textContent = humanizeError(error, 'signup');
+    formError.hidden = false;
   }
 }
 

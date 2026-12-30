@@ -255,7 +255,29 @@ export class GoTrueAuthAdapter {
     this._loaded = true;
     this._persist();
     this._emit('SIGNED_IN', { user: this.getPublicUser() });
-    return { handled: true, status: 'signed_in', user: this.getPublicUser() };
+    const type = String(params.get('type') || '').toLowerCase();
+    const flow = ['recovery', 'signup', 'magiclink', 'email_change', 'invite'].includes(type) ? type : 'other';
+    return { handled: true, status: 'signed_in', flow, user: this.getPublicUser() };
+  }
+
+  /** Ask GoTrue to send a recovery link. The response is intentionally generic. */
+  async requestPasswordReset(email) {
+    await this._authFetch('/auth/v1/recover', { body: { email } });
+    return { sent: true };
+  }
+
+  /** Set a new password for the currently authenticated (recovery) session. */
+  async updatePassword(password) {
+    const token = await this.getAccessToken({ minValidityMs: 5000 });
+    if (!token) throw this._sessionExpiredError();
+    const user = await this._authFetch('/auth/v1/user', { method: 'PUT', token, body: { password } });
+    if (!user || typeof user.id !== 'string') throw new AuthError('empty user', { status: 0, code: 'empty_session', kind: 'api' });
+    if (this._session) {
+      this._session.user = sanitizeUser(user);
+      this._persist();
+      this._emit('USER_UPDATED', { user: this.getPublicUser() });
+    }
+    return this.getPublicUser();
   }
 
   /** Single-flight refresh. Invalid/revoked refresh tokens clear the session. */
