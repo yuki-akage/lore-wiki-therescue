@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+  <defs>
+    <radialGradient id="aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff5660" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#f13d50" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#f13d50" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="petalOuter" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#a62133"/>
+      <stop offset="46%" stop-color="#751223"/>
+      <stop offset="100%" stop-color="#360812"/>
+    </linearGradient>
+    <linearGradient id="petalMid" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ee4e58"/>
+      <stop offset="52%" stop-color="#ad1d31"/>
+      <stop offset="100%" stop-color="#5d0e1b"/>
+    </linearGradient>
+    <linearGradient id="petalInner" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff8578"/>
+      <stop offset="48%" stop-color="#de3845"/>
+      <stop offset="100%" stop-color="#7c1323"/>
+    </linearGradient>
+    <radialGradient id="heart" cx="50%" cy="38%" r="72%">
+      <stop offset="0%" stop-color="#3d0b15"/>
+      <stop offset="100%" stop-color="#100308"/>
+    </radialGradient>
+    <linearGradient id="jewel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fff6ee"/>
+      <stop offset="48%" stop-color="#ffc0b5"/>
+      <stop offset="100%" stop-color="#ff726e"/>
+    </linearGradient>
+    <filter id="petalShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="1.4" stdDeviation="1.6" flood-color="#080204" flood-opacity="0.66"/>
+    </filter>
+    <filter id="jewelGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="2.2" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <circle cx="100" cy="100" r="96" fill="url(#aura)"/>
+
+  <g filter="url(#petalShadow)" stroke="#ffb1a4" stroke-opacity="0.16" stroke-width="0.7">
+    <g fill="url(#petalOuter)">
+      <path id="pOuter" d="M100 101 C 66 82, 53 52, 100 18 C 147 52, 134 82, 100 101 Z"/>
+      <use href="#pOuter" transform="rotate(45 100 100)"/>
+      <use href="#pOuter" transform="rotate(90 100 100)"/>
+      <use href="#pOuter" transform="rotate(135 100 100)"/>
+      <use href="#pOuter" transform="rotate(180 100 100)"/>
+      <use href="#pOuter" transform="rotate(225 100 100)"/>
+      <use href="#pOuter" transform="rotate(270 100 100)"/>
+      <use href="#pOuter" transform="rotate(315 100 100)"/>
+    </g>
+    <g fill="url(#petalMid)">
+      <path id="pMid" d="M100 100 C 73 84, 67 57, 100 34 C 133 57, 127 84, 100 100 Z"/>
+      <use href="#pMid" transform="rotate(45 100 100)"/>
+      <use href="#pMid" transform="rotate(90 100 100)"/>
+      <use href="#pMid" transform="rotate(135 100 100)"/>
+      <use href="#pMid" transform="rotate(180 100 100)"/>
+      <use href="#pMid" transform="rotate(225 100 100)"/>
+      <use href="#pMid" transform="rotate(270 100 100)"/>
+      <use href="#pMid" transform="rotate(315 100 100)"/>
+    </g>
+    <g fill="url(#petalInner)">
+      <path id="pInner" d="M100 100 C 79 88, 77 66, 100 50 C 123 66, 121 88, 100 100 Z"/>
+      <use href="#pInner" transform="rotate(60 100 100)"/>
+      <use href="#pInner" transform="rotate(120 100 100)"/>
+      <use href="#pInner" transform="rotate(180 100 100)"/>
+      <use href="#pInner" transform="rotate(240 100 100)"/>
+      <use href="#pInner" transform="rotate(300 100 100)"/>
+    </g>
+  </g>
+
+  <!-- A few luminous veins on the innermost petals -->
+  <g fill="none" stroke="#ffd4c7" stroke-opacity="0.25" stroke-width="0.7" stroke-linecap="round">
+    <path d="M100 88 C 98 78, 99 70, 100 63"/>
+    <path d="M100 88 C 98 78, 99 70, 100 63" transform="rotate(60 100 100)"/>
+    <path d="M100 88 C 98 78, 99 70, 100 63" transform="rotate(120 100 100)"/>
+  </g>
+
+  <circle cx="100" cy="100" r="17" fill="url(#heart)" stroke="#ffb2a3" stroke-opacity="0.36" stroke-width="0.8"/>
+  <path d="M100 84 L116 100 L100 116 L84 100 Z" fill="url(#jewel)" filter="url(#jewelGlow)"/>
+  <path d="M100 88 L112 100 L100 112 L88 100 Z" fill="none" stroke="#8e2130" stroke-opacity="0.45" stroke-width="0.6"/>
+  <path d="M100 84 L100 116 M84 100 L116 100" stroke="#fff8ef" stroke-opacity="0.38" stroke-width="0.55"/>
+</svg>
