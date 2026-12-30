@@ -66,6 +66,12 @@ self.addEventListener('fetch', (event) => {
   if (isPrivateApiPath(url.pathname)) return;
 
   if (request.mode === 'navigate') {
+    // Only the roleplay app shell belongs in the cache. Other pages in scope
+    // (notably ./map/ — the interactive atlas) must never overwrite the shell
+    // or be replaced by it when offline: let the browser handle them normally.
+    const scopePath = new URL(self.registration.scope).pathname;
+    const isShell = url.pathname === scopePath || url.pathname === scopePath + 'index.html';
+    if (!isShell) return;
     // Network-first for the HTML shell so deploys are picked up; cached shell offline.
     event.respondWith(
       fetch(request)
