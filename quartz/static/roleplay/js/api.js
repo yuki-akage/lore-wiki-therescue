@@ -94,6 +94,51 @@ export class RescueApi {
     return normalizeLocations(data);
   }
 
+  /** Safe public member card by nickname or UUID (authenticated members only via RLS). */
+  async getProfile(handle) {
+    const h = String(handle || '').trim();
+    if (!h || h.length > 80) return null;
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(h);
+    const filter = uuid ? `id=eq.${encodeURIComponent(h)}` : `username=eq.${encodeURIComponent(h.toLowerCase())}`;
+    const data = await this._request(`/rest/v1/profiles?select=id,display_name,username,created_at&${filter}&limit=1`);
+    if (!Array.isArray(data)) throw new ApiError('unexpected profile payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    const row = data[0];
+    return row ? { id: String(row.id), displayName: String(row.display_name || 'Участник'), username: row.username || null, createdAt: row.created_at || null } : null;
+  }
+
+  /** Published character cards, already ordered for a member's gallery. */
+  async listCharacters(ownerId) {
+    const id = encodeURIComponent(String(ownerId || ''));
+    if (!id) return [];
+    const data = await this._request(`/rest/v1/characters?select=id,name,race,age_label,avatar_data,sort_order&owner_id=eq.${id}&status=eq.published&order=sort_order.asc,id.asc&limit=200`);
+    if (!Array.isArray(data)) throw new ApiError('unexpected characters payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    return data.map((row) => ({ id: String(row.id), name: String(row.name || ''), race: String(row.race || ''), age: String(row.age_label || ''), avatar: String(row.avatar_data || ''), order: Number(row.sort_order) || 0 }));
+  }
+
+  /** Update only the current member's public name and nickname (RLS + column grants enforce ownership). */
+  async updateOwnProfile(userId, { displayName, username }) {
+    const id = encodeURIComponent(String(userId));
+    const data = await this._request(`/rest/v1/profiles?id=eq.${id}`, { method: 'PATCH', body: { display_name: displayName, username: username || null }, headers: { Prefer: 'return=representation' } });
+    return Array.isArray(data) ? data[0] : data;
+  }
+
+  async createCharacter({ ownerId, name, race, age, avatar, order = 0 }) {
+    const data = await this._request('/rest/v1/characters', { method: 'POST', body: { owner_id: ownerId, name, race, age_label: age, avatar_data: avatar, sort_order: order, status: 'published' }, headers: { Prefer: 'return=representation' } });
+    return Array.isArray(data) ? data[0] : data;
+  }
+
+  async updateCharacter(id, fields) {
+    const key = encodeURIComponent(String(id));
+    const data = await this._request(`/rest/v1/characters?id=eq.${key}`, { method: 'PATCH', body: fields, headers: { Prefer: 'return=representation' } });
+    return Array.isArray(data) ? data[0] : data;
+  }
+
+  async deleteCharacter(id) {
+    const key = encodeURIComponent(String(id));
+    await this._request(`/rest/v1/characters?id=eq.${key}`, { method: 'DELETE' });
+    return true;
+  }
+
   /**
    * Fetch complete feed history. Reads pages of MAX_ROWS so locations with
    * more than 1000 posts stay fully accessible. One page is enough for all
@@ -134,13 +179,16 @@ export class RescueApi {
   }
 
   /** Calls public.publish_post; returns the returned post_feed row or null. */
-  async publishPost({ locationId, body, replyToPostId = null, clientGuid }) {
+  async publishPost({ locationId, body, replyToPostId = null, additionalTargetIds = [], clientGuid }) {
     const payload = {
       p_location_id: locationId,
       p_body: body,
       p_reply_to_post_id: replyToPostId ?? null,
       p_client_guid: clientGuid ?? null,
     };
+    // Omit for ordinary root/single replies so their wire payload stays exactly
+    // backwards compatible; the SQL parameter defaults to null.
+    if (Array.isArray(additionalTargetIds) && additionalTargetIds.length) payload.p_additional_target_ids = additionalTargetIds;
     const data = await this._request('/rest/v1/rpc/publish_post', { method: 'POST', body: payload });
     const row = Array.isArray(data) ? data[0] : data;
     return normalizePost(row);

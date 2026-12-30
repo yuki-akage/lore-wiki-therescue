@@ -21,6 +21,7 @@ import { el, clear, icon, setBusy, prefersReducedMotion } from './dom.js';
 
 const POLL_MS = APP_CONFIG.pollingIntervalMs;
 const LIMITS = APP_CONFIG.limits;
+const REPLY_MAX_RECIPIENTS = 12;
 const $ = (id) => document.getElementById(id);
 
 const auth = new GoTrueAuthAdapter({ config: APP_CONFIG, storage: window.localStorage });
@@ -46,6 +47,17 @@ const state = {
   composers: new Map(),
   reply: { activePostId: null, drafts: new Map() },
   create: { open: false, sending: false },
+  // Public profile route (#/profile/<handle>): the single source of truth for
+  // the gallery, the character editor and the signed-in member's own card.
+  profile: createProfileState(),
+  myProfile: null,
+  myProfileSeq: 0,
+  profileDialog: { open: false, sending: false },
+  characterDialog: {
+    open: false, mode: 'create', id: null, existingAvatar: '', avatarData: null,
+    processing: false, processingSeq: 0, sending: false,
+  },
+  characterDelete: { open: false, id: null, sending: false },
   ui: {
     expiring: false,
     catalogOpen: false,
@@ -61,6 +73,62 @@ let catalogMq = null;
 let toastTimer = null;
 let highlightTimer = null;
 let highlightedNode = null;
+
+/* Catalog geography: one stable section per world region (seed + free text). */
+/* <catalog-places> */
+const PLACE_GROUPS = Object.freeze([
+  { key: 'illior', title: 'Иллиор', stems: ['иллиор', 'illior'] },
+  { key: 'west', title: 'Запад', stems: ['запад', 'west'] },
+  { key: 'east', title: 'Восток', stems: ['восток', 'восточ', 'east'] },
+  { key: 'north', title: 'Север', stems: ['север', 'north'] },
+  { key: 'south', title: 'Юг', stems: ['южн', 'south'], pattern: /(^|[^а-яё])юг(?:а|у|ом|е)?(?=$|[^а-яё])/ },
+  { key: 'wasteland', title: 'Пустоши', stems: ['пустош', 'wasteland'] },
+  { key: 'soaring', title: 'Парящие острова', stems: ['парящ', 'soaring'] },
+  { key: 'outside', title: 'Вне миров', stems: ['вне миров', 'вне мир', 'внемир', 'outside'] },
+]);
+const OTHER_PLACE_GROUP = Object.freeze({ key: 'other', title: 'Другие места', stems: [] });
+const CATALOG_PLACES = Object.freeze([...PLACE_GROUPS, OTHER_PLACE_GROUP]);
+
+/** Resolve any stored/free-form region text to one of the nine catalog places. */
+function placeGroupForRegion(rawRegion) {
+  const text = String(rawRegion ?? '').toLocaleLowerCase('ru-RU').trim();
+  if (text) {
+    for (const group of PLACE_GROUPS) {
+      if (group.stems.some((stem) => text.includes(stem))) return group;
+      if (group.pattern && group.pattern.test(text)) return group;
+    }
+  }
+  return OTHER_PLACE_GROUP;
+}
+/* </catalog-places> */
+
+const AVATAR_WIDTH = 256;
+const AVATAR_HEIGHT = 376;
+const AVATAR_WEBP_QUALITY = 0.82;
+const MAX_AVATAR_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_AVATAR_SOURCE_SIDE = 12000;
+const MAX_AVATAR_DATA_LENGTH = 500000;
+const DISPLAY_NAME_MAX = 80;
+const USERNAME_MAX = 64;
+const CHARACTER_NAME_MAX = 120;
+const CHARACTER_RACE_MAX = 80;
+const CHARACTER_AGE_MAX = 40;
+
+function createProfileState(overrides = {}) {
+  return {
+    active: false,
+    status: 'idle',
+    handle: null,
+    requestId: 0,
+    id: null,
+    displayName: '',
+    username: null,
+    createdAt: null,
+    characters: [],
+    error: null,
+    ...overrides,
+  };
+}
 
 /* ========================================================================== */
 /* Small formatting helpers                                                   */
@@ -165,6 +233,49 @@ function cacheStaticDom() {
     createClose: $('create-close'),
     createCancel: $('create-cancel'),
     createSubmit: $('create-submit'),
+    profileView: $('profile-view'),
+    profileDialog: $('profile-dialog'),
+    profileForm: $('profile-form'),
+    profileFormError: $('profile-form-error'),
+    profileDisplayName: $('profile-display-name'),
+    profileDisplayNameError: $('profile-display-name-error'),
+    profileDisplayNameCount: $('profile-display-name-count'),
+    profileUsernameInput: $('profile-username-input'),
+    profileUsernameError: $('profile-username-error'),
+    profileUsernameCount: $('profile-username-count'),
+    profileDialogClose: $('profile-dialog-close'),
+    profileCancel: $('profile-cancel'),
+    profileSave: $('profile-save'),
+    characterDialog: $('character-dialog'),
+    characterForm: $('character-form'),
+    characterFormError: $('character-form-error'),
+    characterDialogTitle: $('character-dialog-title'),
+    characterDialogClose: $('character-dialog-close'),
+    characterCancel: $('character-cancel'),
+    characterSave: $('character-save'),
+    characterName: $('character-name'),
+    characterNameError: $('character-name-error'),
+    characterNameCount: $('character-name-count'),
+    characterRace: $('character-race'),
+    characterRaceError: $('character-race-error'),
+    characterRaceCount: $('character-race-count'),
+    characterAge: $('character-age'),
+    characterAgeError: $('character-age-error'),
+    characterAgeCount: $('character-age-count'),
+    characterPhoto: $('character-photo'),
+    characterPhotoHint: $('character-photo-hint'),
+    characterPhotoError: $('character-photo-error'),
+    characterPreview: $('character-preview'),
+    characterPreviewImg: $('character-preview-img'),
+    characterPreviewPlaceholder: $('character-preview-placeholder'),
+    characterPreviewLabel: $('character-preview-label'),
+    characterPreviewLoading: $('character-preview-loading'),
+    characterDeleteDialog: $('character-delete-dialog'),
+    characterDeleteText: $('character-delete-text'),
+    characterDeleteError: $('character-delete-error'),
+    characterDeleteClose: $('character-delete-close'),
+    characterDeleteCancel: $('character-delete-cancel'),
+    characterDeleteConfirm: $('character-delete-confirm'),
     toasts: $('toasts'),
     embeddedBar: $('embedded-bar'),
     embeddedBack: $('embedded-back'),
@@ -218,6 +329,50 @@ function bindStaticEvents() {
     if (event.target === dom.createDialog && !state.create.sending) closeCreateDialog();
   });
 
+  // Public profile, own profile editor and character cards
+  dom.userChip.addEventListener('click', onUserChipClick);
+  dom.profileView.addEventListener('click', onProfileClick);
+  dom.profileForm.addEventListener('submit', onProfileSubmit);
+  dom.profileForm.addEventListener('input', onProfileFormInput);
+  dom.profileDialogClose.addEventListener('click', closeProfileDialog);
+  dom.profileCancel.addEventListener('click', closeProfileDialog);
+  dom.profileDialog.addEventListener('cancel', (event) => {
+    if (state.profileDialog.sending) event.preventDefault();
+  });
+  dom.profileDialog.addEventListener('close', () => {
+    state.profileDialog.open = false;
+  });
+  dom.profileDialog.addEventListener('click', (event) => {
+    if (event.target === dom.profileDialog && !state.profileDialog.sending) closeProfileDialog();
+  });
+
+  dom.characterForm.addEventListener('submit', onCharacterSubmit);
+  dom.characterForm.addEventListener('input', onCharacterInput);
+  dom.characterPhoto.addEventListener('change', onCharacterPhotoChange);
+  dom.characterDialogClose.addEventListener('click', closeCharacterDialog);
+  dom.characterCancel.addEventListener('click', closeCharacterDialog);
+  dom.characterDialog.addEventListener('cancel', (event) => {
+    if (state.characterDialog.sending) event.preventDefault();
+  });
+  dom.characterDialog.addEventListener('close', () => {
+    state.characterDialog.open = false;
+  });
+  dom.characterDialog.addEventListener('click', (event) => {
+    if (event.target === dom.characterDialog && !state.characterDialog.sending) closeCharacterDialog();
+  });
+  dom.characterDeleteConfirm.addEventListener('click', onCharacterDeleteConfirm);
+  dom.characterDeleteClose.addEventListener('click', closeCharacterDeleteDialog);
+  dom.characterDeleteCancel.addEventListener('click', closeCharacterDeleteDialog);
+  dom.characterDeleteDialog.addEventListener('cancel', (event) => {
+    if (state.characterDelete.sending) event.preventDefault();
+  });
+  dom.characterDeleteDialog.addEventListener('close', () => {
+    state.characterDelete.open = false;
+  });
+  dom.characterDeleteDialog.addEventListener('click', (event) => {
+    if (event.target === dom.characterDeleteDialog && !state.characterDelete.sending) closeCharacterDeleteDialog();
+  });
+
   // Global
   window.addEventListener('hashchange', handleRouteChange);
   document.addEventListener('visibilitychange', onVisibilityChange);
@@ -236,10 +391,29 @@ function authRedirectNotice(reason) {
   return 'Не удалось завершить вход по ссылке из письма. Войдите с почтой и паролем; если почта ещё не подтверждена, попробуйте зарегистрироваться ещё раз, чтобы получить новое письмо.';
 }
 
+/* Public encyclopaedia / rules of the project. They live on the same GitHub
+   Pages site as this PWA, but need absolute URLs because the Android build is
+   served from a local WebView origin. Paths are percent-encoded for safety. */
+const SITE_MATERIALS_ORIGIN = 'https://yuki-akage.github.io/lore-wiki-therescue';
+const SITE_MATERIALS_PATHS = Object.freeze({
+  bestiary: '/%D0%91%D0%B5%D1%81%D1%82%D0%B8%D0%B0%D1%80%D0%B8%D0%B9/',
+  rules: '/%D0%9F%D1%80%D0%B0%D0%B2%D0%B8%D0%BB%D0%B0',
+  story: '/%D0%A1%D1%8E%D0%B6%D0%B5%D1%82',
+  registration: '/%D0%A0%D0%B5%D0%B3%D0%B8%D1%81%D1%82%D1%80%D0%B0%D1%86%D0%B8%D1%8F',
+});
+
+function setupMaterialsMenu() {
+  for (const link of document.querySelectorAll('.guide-link[data-guide]')) {
+    const path = SITE_MATERIALS_PATHS[link.dataset.guide];
+    if (path) link.href = `${SITE_MATERIALS_ORIGIN}${path}`;
+  }
+}
+
 async function init() {
   cacheStaticDom();
   buildLocationView();
   bindStaticEvents();
+  setupMaterialsMenu();
 
   catalogMq = window.matchMedia('(max-width: 980px)');
   if (typeof catalogMq.addEventListener === 'function') catalogMq.addEventListener('change', syncCatalogMode);
@@ -686,6 +860,23 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   state.feeds = new Map();
   state.composers = new Map();
   state.reply = { activePostId: null, drafts: new Map() };
+  state.profile = createProfileState();
+  state.myProfile = null;
+  state.myProfileSeq = 0;
+  state.profileDialog = { open: false, sending: false };
+  if (state.characterDialog) state.characterDialog.processingSeq = (state.characterDialog.processingSeq || 0) + 1;
+  state.characterDialog = {
+    open: false, mode: 'create', id: null, existingAvatar: '', avatarData: null,
+    processing: false, processingSeq: 0, sending: false,
+  };
+  state.characterDelete = { open: false, id: null, sending: false };
+  for (const dialog of [dom.profileDialog, dom.characterDialog, dom.characterDeleteDialog]) {
+    if (dialog && dialog.open) { try { dialog.close(); } catch { /* ignore */ } }
+  }
+  if (dom.profileView) {
+    clear(dom.profileView);
+    dom.profileView.hidden = true;
+  }
   state.ui.renderedFeedLocation = null;
   state.ui.catalogOpen = false;
   state.ui.scrollCatalogToActive = false;
@@ -759,12 +950,17 @@ function enterApp(user) {
   dom.userName.textContent = user.displayName;
   dom.userAvatar.textContent = initialOf(user.displayName);
   dom.userAvatar.dataset.tone = String(toneFor(user.id || user.displayName));
-  dom.userChip.title = `Вы вошли как ${user.displayName}`;
+  updateUserChip();
   dom.installBtn.hidden = EMBEDDED_MODE || !deferredInstallPrompt;
   document.title = 'The Rescue — локации';
   syncCatalogMode();
-  startPolling();
+  // A deep link to a public profile must not leave the feed polling in the
+  // background: the profile route owns the main column until the user leaves.
+  const route = parseHashRoute(location.hash);
+  if (route.view === 'profile') openProfile(route.handle);
+  else startPolling();
   loadInitialLocations();
+  loadMyProfile();
 }
 
 async function onLogoutClick() {
@@ -857,6 +1053,11 @@ async function loadInitialLocations() {
 
 function routeAfterInitialLoad() {
   const route = parseHashRoute(location.hash);
+  if (route.view === 'profile') {
+    if (!state.profile.active || state.profile.handle !== route.handle) openProfile(route.handle);
+    return;
+  }
+  if (state.profile.active) closeProfileView();
   if (route.view === 'location') {
     // Accepts canonical UUID, #/location/<legacy_topic_id> and #/vk/<legacy_topic_id>.
     const resolved = resolveLocationTarget(route, state.locations.items);
@@ -884,8 +1085,21 @@ function routeAfterInitialLoad() {
 
 function handleRouteChange() {
   if (!state.user) return;
-  if (!state.locations.loaded) return;
   const route = parseHashRoute(location.hash);
+  if (route.view === 'profile') {
+    if (!state.profile.active || state.profile.handle !== route.handle) openProfile(route.handle);
+    return;
+  }
+  if (!state.locations.loaded) {
+    // A profile deep link can be shown before the catalog finishes loading;
+    // leaving it early returns to the ordinary loading state with no residue.
+    if (state.profile.active) {
+      closeProfileView();
+      syncMainState();
+    }
+    return;
+  }
+  if (state.profile.active) closeProfileView();
   if (route.view === 'location') {
     const resolved = resolveLocationTarget(route, state.locations.items);
     if (resolved) {
@@ -919,6 +1133,18 @@ function handleRouteChange() {
 
 function syncMainState() {
   if (!dom.locationView) return;
+  if (state.user && state.profile.active) {
+    // The profile owns the main column: location view and every catalog/feed
+    // state are hidden, including while the profile itself is loading/failed.
+    dom.locationView.hidden = true;
+    dom.mainLoading.hidden = true;
+    dom.mainError.hidden = true;
+    dom.mainEmpty.hidden = true;
+    dom.mainMissing.hidden = true;
+    if (dom.profileView) dom.profileView.hidden = false;
+    return;
+  }
+  if (dom.profileView) dom.profileView.hidden = true;
   const loaded = state.locations.loaded;
   const items = state.locations.items;
   const hasSelected = Boolean(state.selectedId && items.some((loc) => loc.id === state.selectedId));
@@ -977,18 +1203,33 @@ function renderCatalog() {
     return;
   }
 
-  const groups = [
-    { key: 'community', title: 'Сообщество', iconName: 'users', items: filtered.filter((loc) => !loc.legacy) },
-    { key: 'archive', title: 'Архив VK', iconName: 'archive', items: filtered.filter((loc) => loc.legacy) },
-  ];
-  for (const group of groups) {
-    if (group.items.length === 0) continue;
+  // Every location (VK archive and community-created alike) belongs to exactly
+  // one geographic section; the source badge stays on the individual item.
+  const buckets = new Map(CATALOG_PLACES.map((group) => [group.key, { key: group.key, title: group.title, items: [] }]));
+  for (const loc of filtered) {
+    const place = placeGroupForRegion(loc.region);
+    buckets.get(place.key).items.push(loc);
+  }
+  const nonEmpty = CATALOG_PLACES.map((group) => buckets.get(group.key)).filter((group) => group.items.length > 0);
+  const activeLoc = state.selectedId ? getLocation(state.selectedId) : null;
+  const activePlaceKey = activeLoc ? placeGroupForRegion(activeLoc.region).key : null;
+  const searching = singleLine(search).length > 0;
+  let firstNonEmpty = true;
+  for (const group of nonEmpty) {
     const headingId = `catalog-group-${group.key}`;
+    const isFirst = firstNonEmpty;
+    firstNonEmpty = false;
+    const open = searching || isFirst || group.key === activePlaceKey;
     const list = el('ul', { class: 'catalog-items', 'aria-labelledby': headingId });
     for (const loc of group.items) list.appendChild(buildLocationItem(loc));
-    dom.catalogList.appendChild(el('section', { class: 'catalog-group', 'data-group': group.key, 'aria-labelledby': headingId },
-      el('h3', { class: 'catalog-group__head', id: headingId },
-        el('span', { class: 'catalog-group__title' }, icon(group.iconName), group.title),
+    dom.catalogList.appendChild(el('details', {
+      class: 'catalog-group',
+      'data-group': `place-${group.key}`,
+      open: open ? true : null,
+    },
+      el('summary', { class: 'catalog-group__head', id: headingId },
+        el('span', { class: 'catalog-group__chevron', 'aria-hidden': 'true' }, icon('chevron')),
+        el('span', { class: 'catalog-group__title' }, group.title),
         el('span', { class: 'catalog-group__count' }, String(group.items.length)),
       ),
       list,
@@ -1058,6 +1299,8 @@ function selectLocation(id) {
 function activateLocation(id, { fromRoute = true } = {}) {
   const loc = getLocation(id);
   if (!loc) return;
+  if (state.profile.active) closeProfileView();
+  if (state.user && pollTimer === null) startPolling();
   const changed = state.selectedId !== id;
   state.selectedId = id;
   if (changed) {
@@ -1755,7 +1998,19 @@ function buildPostNode(post, { isRoot, thread, feed, addedSet, entry = null }) {
   const formatted = formatTimestamp(post.createdAt);
   meta.appendChild(el('time', { datetime: post.createdAt || null, title: formatted || null }, formatted || 'Дата неизвестна'));
   if (isReply && replyAuthor) {
-    meta.appendChild(el('span', { class: 'reply-to' }, 'в ответ ', el('strong', null, replyAuthor)));
+    const addresseeNames = [];
+    for (const targetId of post.replyTargetIds || [post.replyToId]) {
+      const target = feed.posts.get(targetId) || (targetId === post.replyToId ? parentPost : null);
+      const targetName = target ? target.authorDisplay : (targetId === post.replyToId ? replyAuthor : '');
+      if (targetName && !addresseeNames.includes(targetName)) addresseeNames.push(targetName);
+    }
+    if (addresseeNames.length > 1) {
+      // The quote below still belongs to the primary parent; list every recipient
+      // in the header so a group reply is visibly addressed to all of them.
+      meta.appendChild(el('span', { class: 'reply-to reply-to--multi' }, 'в ответ сразу нескольким: ', el('strong', null, addresseeNames.join(', '))));
+    } else {
+      meta.appendChild(el('span', { class: 'reply-to' }, 'в ответ ', el('strong', null, replyAuthor)));
+    }
   }
   if (post.editedAt && post.editedAt !== post.createdAt) {
     meta.appendChild(el('span', { class: 'post__edited' }, 'изменено'));
@@ -1808,9 +2063,11 @@ function buildPostNode(post, { isRoot, thread, feed, addedSet, entry = null }) {
 function getReplyDraft(postId) {
   let draft = state.reply.drafts.get(postId);
   if (!draft) {
-    draft = { text: '', guid: uuidv4(), sending: false, error: null };
+    draft = { text: '', guid: uuidv4(), sending: false, error: null, targets: [postId] };
     state.reply.drafts.set(postId, draft);
   }
+  if (!Array.isArray(draft.targets) || draft.targets.length === 0) draft.targets = [postId];
+  if (draft.targets[0] !== postId) draft.targets = [postId, ...draft.targets.filter((id) => id !== postId)];
   return draft;
 }
 
@@ -1822,9 +2079,15 @@ function counterClasses(counter, length, max) {
 function buildReplyComposer(targetPost, nest = null) {
   const draft = getReplyDraft(targetPost.id);
   const max = LIMITS.replyMax;
+  const feed = state.selectedId ? getFeed(state.selectedId) : null;
+  const targetPosts = draft.targets.map((id) => (id === targetPost.id ? targetPost : feed && feed.posts.get(id))).filter(Boolean);
+  if (targetPosts.length === 0) targetPosts.push(targetPost);
+  const isMulti = targetPosts.length > 1;
+  const recipientNames = targetPosts.map((post) => post.authorDisplay);
   const ta = el('textarea', {
     class: 'reply-composer__input', id: 'reply-input', rows: '3', maxlength: String(max),
-    placeholder: 'Напишите ответ…', 'aria-label': `Текст ответа для ${targetPost.authorDisplay}`,
+    placeholder: isMulti ? 'Напишите общий ответ…' : 'Напишите ответ…',
+    'aria-label': isMulti ? `Текст общего ответа для ${recipientNames.join(', ')}` : `Текст ответа для ${targetPost.authorDisplay}`,
     'aria-describedby': 'reply-count reply-error',
   });
   ta.maxLength = max;
@@ -1837,19 +2100,38 @@ function buildReplyComposer(targetPost, nest = null) {
   const submit = el('button', { type: 'submit', class: `btn btn-primary btn-sm${draft.sending ? ' is-busy' : ''}`, disabled: draft.sending || !draft.text.trim(), 'aria-busy': draft.sending ? 'true' : 'false' },
     el('span', { class: 'spinner spinner--btn', 'aria-hidden': 'true' }),
     icon('send', 'icon--idle'),
-    el('span', { 'data-btn-label': '' }, draft.sending ? 'Отправляем…' : 'Отправить ответ'),
+    el('span', { 'data-btn-label': '' }, draft.sending ? 'Отправляем…' : (isMulti ? `Отправить ответ (${targetPosts.length})` : 'Отправить ответ')),
   );
   const cancel = el('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'data-action': 'cancel-reply', disabled: draft.sending }, 'Отмена');
+  const recipients = el('div', { class: 'reply-composer__recipients', role: 'list', 'aria-label': 'Адресаты ответа' });
+  for (const post of targetPosts) {
+    recipients.appendChild(el('span', { class: 'reply-recipient', role: 'listitem' },
+      el('span', { class: 'reply-recipient__name' }, post.authorDisplay),
+      isMulti ? el('button', {
+        type: 'button', class: 'reply-recipient__remove', 'data-action': 'remove-recipient', 'data-post-id': post.id,
+        'aria-label': `Убрать из адресатов: ${post.authorDisplay}`, title: `Убрать ${post.authorDisplay} из адресатов`, disabled: draft.sending || null,
+      }, '×') : null,
+    ));
+  }
+  const hintText = isMulti
+    ? `Ответ уйдёт всем адресатам сразу. Добавить ещё одного — кнопка «Ответить» под его сообщением.`
+    : 'Хотите ответить сразу нескольким? Нажмите «Ответить» под другим сообщением — собеседник добавится сюда, а текст сохранится.';
+  const excerpts = targetPosts.map((post) => el('p', {
+    class: `reply-composer__excerpt${isMulti ? ' reply-composer__excerpt--multi' : ''}`, title: `Сообщение ${post.authorDisplay}, на которое вы отвечаете`,
+  }, ...(isMulti ? [el('strong', { class: 'reply-composer__excerpt-author' }, `${post.authorDisplay}: `), post.body] : [post.body])));
   const form = el('form', {
     class: 'reply-composer', id: 'reply-composer', 'data-composer-for': targetPost.id,
+    'data-recipients': String(targetPosts.length),
     'data-nest': nest === null ? null : String(nest), novalidate: true,
-    'aria-label': `Ответ для ${targetPost.authorDisplay}`, 'aria-busy': draft.sending ? 'true' : 'false',
+    'aria-label': isMulti ? `Общий ответ для ${recipientNames.join(', ')}` : `Ответ для ${targetPost.authorDisplay}`,
+    'aria-busy': draft.sending ? 'true' : 'false',
   },
     el('div', { class: 'reply-composer__top' },
-      el('span', { class: 'reply-composer__label' }, 'Кому отвечаете:'),
-      el('span', { class: 'reply-composer__name' }, targetPost.authorDisplay),
+      el('span', { class: 'reply-composer__label' }, isMulti ? 'Отвечаете сразу нескольким:' : 'Кому отвечаете:'),
+      recipients,
     ),
-    el('p', { class: 'reply-composer__excerpt', title: 'Сообщение, на которое вы отвечаете' }, targetPost.body),
+    el('div', { class: 'reply-composer__excerpts' }, ...excerpts),
+    el('p', { class: 'reply-composer__multi-hint', id: 'reply-multi-hint' }, hintText),
     ta,
     errorNode,
     el('div', { class: 'reply-composer__foot' },
@@ -1860,6 +2142,7 @@ function buildReplyComposer(targetPost, nest = null) {
       el('div', { class: 'reply-composer__actions' }, cancel, submit),
     ),
   );
+  ta.setAttribute('aria-describedby', 'reply-multi-hint reply-count reply-error');
   return form;
 }
 
@@ -1869,6 +2152,8 @@ function onFeedClick(event) {
   const action = actionEl.dataset.action;
   if (action === 'reply') {
     handleReplyClick(actionEl.dataset.postId);
+  } else if (action === 'remove-recipient') {
+    removeReplyRecipient(actionEl.dataset.postId);
   } else if (action === 'jump') {
     jumpToPost(actionEl.dataset.targetId);
   } else if (action === 'cancel-reply') {
@@ -1915,27 +2200,110 @@ function onFeedKeydown(event) {
   if (!submit.disabled) form.requestSubmit();
 }
 
+function captureReplyInputState() {
+  const input = dom.feed?.querySelector('.reply-composer__input');
+  if (!input) return null;
+  return { start: input.selectionStart, end: input.selectionEnd, scrollTop: input.scrollTop };
+}
+
+function focusReplyComposer({ reveal = true, inputState = null } = {}) {
+  const ta = dom.feed.querySelector('.reply-composer__input');
+  if (!ta) return;
+  try { ta.focus({ preventScroll: true }); } catch { /* ignore */ }
+  // Rebuilding the composer for another addressee replaces the textarea node:
+  // put the caret and its own scroll position back exactly where the author left them.
+  if (inputState) {
+    try {
+      if (typeof inputState.start === 'number' && typeof inputState.end === 'number') ta.setSelectionRange(inputState.start, inputState.end);
+    } catch { /* ignore */ }
+    try { ta.scrollTop = inputState.scrollTop || 0; } catch { /* ignore */ }
+  }
+  if (reveal) {
+    const form = ta.closest('.reply-composer');
+    if (form) form.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  }
+}
+
+function replyAuthorKey(post) {
+  if (!post) return '';
+  return post.authorId ? `id:${post.authorId}` : `name:${post.authorLabel || post.authorDisplay}`;
+}
+
 function handleReplyClick(postId) {
   if (!postId || !state.selectedId) return;
   const feed = getFeed(state.selectedId);
   if (!feed.posts.has(postId)) return;
-  if (state.reply.activePostId === postId) {
-    const existing = dom.feed.querySelector('.reply-composer__input');
-    if (existing) {
-      existing.focus({ preventScroll: true });
-      existing.closest('.reply-composer').scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  const activeId = state.reply.activePostId;
+  const targetPost = feed.posts.get(postId);
+  // One composer can address several people. Clicking "Ответить" under another
+  // post while a draft is open adds that post's author instead of discarding the
+  // draft or moving the composer; typing keeps flowing into the same reply.
+  if (activeId && activeId !== postId) {
+    const draft = getReplyDraft(activeId);
+    const inputState = captureReplyInputState();
+    if (draft.sending) {
+      showToast('Дождитесь окончания отправки ответа.');
+      return;
     }
+    if (draft.targets.includes(postId)) {
+      focusReplyComposer({ reveal: false, inputState });
+      showToast(`${targetPost.authorDisplay} уже среди адресатов этого ответа.`);
+      return;
+    }
+    const activeAuthor = replyAuthorKey(feed.posts.get(activeId));
+    if (draft.targets.some((id) => replyAuthorKey(feed.posts.get(id)) === replyAuthorKey(targetPost))) {
+      focusReplyComposer({ reveal: false, inputState });
+      showToast(`${targetPost.authorDisplay} уже среди адресатов этого ответа.`);
+      return;
+    }
+    if (draft.targets.length >= REPLY_MAX_RECIPIENTS) {
+      showToast(`В одном ответе может быть не больше ${REPLY_MAX_RECIPIENTS} адресатов.`);
+      return;
+    }
+    draft.targets.push(postId);
+    draft.error = null;
+    renderFeedPreserving({ addedIds: [] });
+    // Adding an addressee must not throw the author out of their draft: keep
+    // the caret, textarea scroll and page position, only grow the recipients.
+    focusReplyComposer({ reveal: false, inputState });
+    showToast(`Добавлен адресат: ${targetPost.authorDisplay}. Ответ уйдёт всем сразу.`);
+    return;
+  }
+  if (activeId === postId) {
+    focusReplyComposer();
     return;
   }
   state.reply.activePostId = postId;
-  if (!state.reply.drafts.has(postId)) state.reply.drafts.set(postId, { text: '', guid: uuidv4(), sending: false, error: null });
+  state.reply.drafts.set(postId, { text: '', guid: uuidv4(), sending: false, error: null, targets: [postId] });
   renderFeedPreserving({ addedIds: [] });
-  const ta = dom.feed.querySelector('.reply-composer__input');
-  if (ta) {
-    try { ta.focus({ preventScroll: true }); } catch { /* ignore */ }
-    const form = ta.closest('.reply-composer');
-    if (form) form.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  focusReplyComposer();
+}
+
+function removeReplyRecipient(postId) {
+  const primaryId = state.reply.activePostId;
+  if (!primaryId || !postId) return;
+  const draft = state.reply.drafts.get(primaryId);
+  if (!draft || draft.sending) return;
+  const index = draft.targets.indexOf(postId);
+  if (index < 0) return;
+  if (draft.targets.length <= 1) {
+    cancelReply();
+    return;
   }
+  const inputState = captureReplyInputState();
+  const removedName = getFeed(state.selectedId)?.posts.get(postId)?.authorDisplay || 'Собеседник';
+  draft.targets.splice(index, 1);
+  draft.error = null;
+  if (index === 0) {
+    // The first recipient anchors the composer. Promote the next addressee and
+    // move the same draft (text, retry guid) to that post.
+    state.reply.drafts.delete(primaryId);
+    state.reply.activePostId = draft.targets[0];
+    state.reply.drafts.set(state.reply.activePostId, draft);
+  }
+  renderFeedPreserving({ addedIds: [] });
+  focusReplyComposer({ reveal: index === 0, inputState });
+  showToast(`${removedName} больше не адресат этого ответа.`);
 }
 
 function cancelReply() {
@@ -1962,6 +2330,10 @@ async function onFeedSubmit(event) {
   if (!postId || !locationId) return;
   const draft = getReplyDraft(postId);
   if (draft.sending) return;
+  const feedForTargets = getFeed(locationId);
+  // Drop addressees that disappeared during a feed refresh; the primary parent
+  // is always kept and must stay first.
+  draft.targets = draft.targets.filter((id, index) => index === 0 || feedForTargets.posts.has(id));
   const ta = form.querySelector('.reply-composer__input');
   draft.text = ta.value;
   const body = draft.text.trim();
@@ -1991,7 +2363,7 @@ async function onFeedSubmit(event) {
   cancel.disabled = true;
   form.setAttribute('aria-busy', 'true');
   try {
-    const saved = await api.publishPost({ locationId, body, replyToPostId: postId, clientGuid: guid });
+    const saved = await api.publishPost({ locationId, body, replyToPostId: postId, additionalTargetIds: draft.targets.slice(1), clientGuid: guid });
     if (epoch !== state.epoch) return;
     draft.sending = false;
     const feed = getFeed(locationId);
@@ -2032,7 +2404,7 @@ async function onFeedSubmit(event) {
       submitBtn.disabled = !draft.text.trim();
       submitBtn.classList.remove('is-busy');
       submitBtn.setAttribute('aria-busy', 'false');
-      submitBtn.querySelector('[data-btn-label]').textContent = 'Отправить ответ';
+      submitBtn.querySelector('[data-btn-label]').textContent = draft.targets.length > 1 ? `Отправить ответ (${draft.targets.length})` : 'Отправить ответ';
       const cancelBtn = currentForm.querySelector('[data-action="cancel-reply"]');
       cancelBtn.disabled = false;
       currentForm.setAttribute('aria-busy', 'false');
@@ -2196,6 +2568,917 @@ async function onCreateSubmit(event) {
     }
     dom.createFormError.textContent = humanizeError(error, 'createLocation');
     dom.createFormError.hidden = false;
+  }
+}
+
+/* ========================================================================== */
+/* Public profile: routing, own-card sync and read-only gallery               */
+/* ========================================================================== */
+
+function updateUserChip() {
+  if (!state.user || !dom.userChip) return;
+  const name = state.myProfile?.displayName || state.user.displayName || 'Участник';
+  const username = state.myProfile?.username || null;
+  if (dom.userName) dom.userName.textContent = name;
+  dom.userChip.title = username ? `Открыть профиль: ${name} (@${username})` : `Открыть профиль: ${name}`;
+  dom.userChip.setAttribute('aria-label', username ? `Мой профиль: ${name}, @${username}` : `Мой профиль: ${name}`);
+}
+
+/** Store the member's own public card (no e-mail ever reaches this object). */
+function applyOwnProfile(profile) {
+  if (!state.user || !profile || profile.id !== state.user.id) return;
+  state.myProfile = {
+    id: profile.id,
+    displayName: profile.displayName || state.user.displayName || 'Участник',
+    username: profile.username || null,
+    createdAt: profile.createdAt || null,
+  };
+  // Invalidate an older background fetch so it cannot overwrite a fresh save.
+  state.myProfileSeq += 1;
+  state.user.displayName = state.myProfile.displayName;
+  if (dom.userAvatar) {
+    dom.userAvatar.textContent = initialOf(state.user.displayName);
+    dom.userAvatar.dataset.tone = String(toneFor(state.user.id || state.user.displayName));
+  }
+  updateUserChip();
+}
+
+async function loadMyProfile() {
+  if (!state.user) return;
+  const userId = state.user.id;
+  const epoch = state.epoch;
+  const seq = ++state.myProfileSeq;
+  try {
+    const profile = await api.getProfile(userId);
+    if (epoch !== state.epoch || seq !== state.myProfileSeq || !state.user || state.user.id !== userId) return;
+    if (profile && profile.id === userId) applyOwnProfile(profile);
+    else if (!profile) applyOwnProfile({ id: userId, displayName: state.user.displayName, username: null, createdAt: null });
+  } catch (error) {
+    if (epoch !== state.epoch) return;
+    if (isSessionError(error)) await handleSessionExpired();
+    // A background profile lookup is an enhancement; the workspace stays usable.
+  }
+}
+
+function onUserChipClick() {
+  if (!state.user) return;
+  const handle = state.myProfile?.username || state.user.id;
+  if (!handle) return;
+  const target = `#/profile/${encodeURIComponent(handle)}`;
+  if (location.hash === target) {
+    if (!state.profile.active) handleRouteChange();
+    return;
+  }
+  location.hash = target;
+}
+
+function openProfile(handle) {
+  if (!state.user) return;
+  const clean = String(handle ?? '').trim().slice(0, 80);
+  if (!clean) return;
+  stopPolling();
+  state.selectedId = null;
+  state.reply.activePostId = null;
+  if (state.ui.catalogOpen) closeCatalog();
+  state.profile = createProfileState({
+    active: true,
+    status: 'loading',
+    handle: clean,
+    requestId: state.profile.requestId + 1,
+  });
+  if (state.locations.loading || state.locations.loaded) renderCatalog();
+  syncMainState();
+  renderProfile();
+  window.scrollTo(0, 0);
+  void loadProfile(clean, state.profile.requestId, state.epoch);
+}
+
+function retryProfile() {
+  if (!state.user || !state.profile.active || !state.profile.handle) return;
+  const handle = state.profile.handle;
+  stopPolling();
+  state.profile = createProfileState({
+    active: true,
+    status: 'loading',
+    handle,
+    requestId: state.profile.requestId + 1,
+  });
+  syncMainState();
+  renderProfile();
+  void loadProfile(handle, state.profile.requestId, state.epoch);
+}
+
+async function loadProfile(handle, requestId, epoch) {
+  const isCurrent = () => epoch === state.epoch && state.profile.active && state.profile.requestId === requestId;
+  try {
+    const profile = await api.getProfile(handle);
+    if (!isCurrent()) return;
+    if (!profile) {
+      state.profile.status = 'notfound';
+      renderProfile();
+      syncMainState();
+      return;
+    }
+    state.profile.id = profile.id;
+    state.profile.displayName = profile.displayName || 'Участник';
+    state.profile.username = profile.username || null;
+    state.profile.createdAt = profile.createdAt || null;
+    if (state.user && profile.id === state.user.id) applyOwnProfile(profile);
+    const characters = await api.listCharacters(profile.id);
+    if (!isCurrent()) return;
+    state.profile.characters = sortProfileCharacters(
+      (Array.isArray(characters) ? characters : []).map((row) => normalizeCharacterRow(row)).filter(Boolean),
+    );
+    state.profile.status = 'ready';
+    state.profile.error = null;
+    renderProfile();
+    syncMainState();
+  } catch (error) {
+    if (!isCurrent()) return;
+    if (isSessionError(error)) { await handleSessionExpired(); return; }
+    state.profile.status = 'error';
+    state.profile.error = humanizeError(error, 'generic');
+    renderProfile();
+    syncMainState();
+  }
+}
+
+/** Leave the public profile route: invalidate pending requests and release its DOM. */
+function closeProfileView() {
+  const nextRequestId = (state.profile?.requestId || 0) + 1;
+  state.profile = createProfileState({ requestId: nextRequestId });
+  if (dom.profileDialog?.open && !state.profileDialog.sending) closeProfileDialog();
+  if (dom.characterDialog?.open && !state.characterDialog.sending) closeCharacterDialog();
+  if (dom.characterDeleteDialog?.open && !state.characterDelete.sending) closeCharacterDeleteDialog();
+  if (dom.profileView) {
+    clear(dom.profileView);
+    dom.profileView.hidden = true;
+  }
+}
+
+function formatMemberDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  try {
+    return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }).format(date);
+  } catch {
+    return '';
+  }
+}
+
+function charactersLabel(n) {
+  const count = Math.max(0, Number(n) || 0);
+  return `${formatInt(count)} ${pluralRu(count, ['персонаж', 'персонажа', 'персонажей'])}`;
+}
+
+function buildProfileHero(p, own) {
+  const displayName = p.displayName || 'Участник';
+  const username = p.username || null;
+  const joined = formatMemberDate(p.createdAt);
+  const meta = el('div', { class: 'profile-hero__meta' });
+  if (joined) {
+    meta.appendChild(el('span', { class: 'profile-hero__meta-item', id: 'profile-joined' },
+      icon('users'), el('span', null, `В сообществе с ${joined}`)));
+  }
+  meta.appendChild(el('span', { class: 'profile-hero__meta-item' },
+    icon('quill'), el('span', { id: 'profile-characters-count' }, charactersLabel(p.characters.length))));
+  return el('section', { class: 'profile-hero', id: 'profile-hero', 'aria-labelledby': 'profile-name' },
+    el('img', { class: 'profile-hero__watermark', src: 'assets/brand/rose-symbol.svg', alt: '', 'aria-hidden': 'true', width: '310', height: '310' }),
+    el('div', { class: 'profile-hero__inner' },
+      el('div', { class: 'profile-hero__monogram', 'aria-hidden': 'true', 'data-tone': String(toneFor(p.id || displayName)) }, initialOf(displayName)),
+      el('div', { class: 'profile-hero__info' },
+        el('p', { class: 'profile-hero__eyebrow' }, own ? 'Ваша публичная страница' : 'Участник сообщества'),
+        el('h1', { class: 'profile-hero__name', id: 'profile-name', tabindex: '-1' }, displayName),
+        el('p', {
+          class: `profile-hero__username${username ? '' : ' profile-hero__username--empty'}`,
+          id: 'profile-username',
+        }, username ? `@${username}` : 'Без публичного ника'),
+        meta,
+      ),
+    ),
+  );
+}
+
+function buildProfileLoading() {
+  const wrap = el('div', { class: 'profile-loading', role: 'status', 'aria-live': 'polite' });
+  wrap.appendChild(el('div', { class: 'profile-hero profile-hero--loading' },
+    el('img', { class: 'profile-hero__watermark', src: 'assets/brand/rose-symbol.svg', alt: '', 'aria-hidden': 'true', width: '310', height: '310' }),
+    el('div', { class: 'profile-hero__inner' },
+      el('span', { class: 'profile-hero__monogram profile-hero__monogram--loading', 'aria-hidden': 'true' }, el('span', { class: 'spinner spinner--gold' })),
+      el('div', { class: 'profile-hero__info' },
+        el('div', { class: 'profile-skeleton profile-skeleton--eyebrow' }),
+        el('div', { class: 'profile-skeleton profile-skeleton--title' }),
+        el('div', { class: 'profile-skeleton profile-skeleton--line' }),
+      ),
+    ),
+  ));
+  const grid = el('div', { class: 'character-gallery character-gallery--loading', 'aria-hidden': 'true' });
+  for (let i = 0; i < 8; i += 1) grid.appendChild(el('div', { class: 'character-skeleton' }));
+  wrap.appendChild(grid);
+  wrap.appendChild(el('span', { class: 'sr-only' }, 'Загружаем профиль…'));
+  return wrap;
+}
+
+function buildProfileMessage({ iconName = 'users', error = false, title, text, retry = false }) {
+  const actions = el('div', { class: 'profile-state__actions' });
+  if (retry) {
+    actions.appendChild(el('button', { type: 'button', class: 'btn btn-primary', 'data-action': 'profile-retry' },
+      icon('refresh'), 'Повторить'));
+  }
+  actions.appendChild(el('button', { type: 'button', class: `btn ${retry ? 'btn-outline' : 'btn-primary'}`, 'data-action': 'profile-home' },
+    icon('pin'), 'На главную'));
+  return el('section', { class: `main-state profile-state${error ? ' profile-state--error' : ''}`, role: error ? 'alert' : null },
+    el('div', { class: `main-state__ornament${error ? ' main-state__ornament--error' : ''}` }, icon(iconName)),
+    el('h1', { class: 'main-state__title' }, title),
+    el('p', { class: 'main-state__text' }, text),
+    actions,
+  );
+}
+
+function buildCharacterCard(c, own) {
+  const id = String(c.id);
+  const name = c.name || 'Без имени';
+  const hasPortrait = typeof c.avatar === 'string' && /^data:image\/webp;base64,/.test(c.avatar);
+  const frame = el('div', { class: 'character-card__frame' },
+    hasPortrait
+      ? el('img', {
+        class: 'character-card__portrait',
+        src: c.avatar,
+        alt: name,
+        loading: 'lazy',
+        decoding: 'async',
+        width: '256',
+        height: '376',
+        draggable: 'false',
+      })
+      : el('div', { class: 'character-card__placeholder', 'aria-hidden': 'true' }, icon('users')),
+  );
+  const tags = el('div', { class: 'character-card__tags' });
+  if (c.race) tags.appendChild(el('span', { class: 'character-chip character-chip--race character-card__race', title: 'Раса' }, c.race));
+  if (c.age) tags.appendChild(el('span', { class: 'character-chip character-chip--age character-card__age', title: 'Возраст' }, c.age));
+  const body = el('div', { class: 'character-card__body' },
+    el('h3', { class: 'character-card__name' }, name),
+    tags,
+  );
+  if (own) {
+    body.appendChild(el('div', { class: 'character-card__actions' },
+      el('button', {
+        type: 'button', class: 'btn btn-sm character-card__edit', 'data-action': 'edit-character', 'data-character-id': id,
+        'aria-label': `Изменить персонажа ${name}`,
+      }, 'Изменить'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost character-card__delete', 'data-action': 'delete-character', 'data-character-id': id,
+        'aria-label': `Удалить персонажа ${name}`,
+      }, 'Удалить'),
+    ));
+  }
+  return el('li', { class: 'character-card', 'data-character-id': id },
+    el('article', { class: 'character-card__inner' }, frame, body));
+}
+
+function buildProfileGallery(p, own) {
+  const section = el('section', { class: 'profile-gallery', 'aria-labelledby': 'profile-gallery-title' },
+    el('div', { class: 'profile-gallery__head' },
+      el('div', null,
+        el('p', { class: 'eyebrow' }, own ? 'Ваши герои' : 'Галерея участника'),
+        el('h2', { class: 'profile-gallery__title', id: 'profile-gallery-title' },
+          'Персонажи ', el('span', { class: 'profile-gallery__count' }, String(p.characters.length))),
+      ),
+    ),
+  );
+  if (p.characters.length === 0) {
+    section.appendChild(el('div', { class: 'feed-empty profile-empty' },
+      el('div', { class: 'feed-empty__icon', 'aria-hidden': 'true' }, icon('quill')),
+      el('h3', { class: 'feed-empty__title' }, own ? 'Здесь появится ваш первый персонаж' : 'Пока без персонажей'),
+      el('p', { class: 'feed-empty__text' }, own
+        ? 'Нажмите «Добавить персонажа», загрузите портрет и добавьте несколько штрихов — карточка сразу появится в галерее.'
+        : 'У этого участника пока нет опубликованных карточек персонажей.'),
+      own ? el('button', { type: 'button', class: 'btn btn-primary', 'data-action': 'add-character' }, icon('plus'), 'Добавить персонажа') : null,
+    ));
+    return section;
+  }
+  const list = el('ul', { class: 'character-gallery', id: 'profile-gallery', 'aria-label': own ? 'Ваши персонажи' : `Персонажи: ${p.displayName || 'участник'}` });
+  for (const character of p.characters) list.appendChild(buildCharacterCard(character, own));
+  section.appendChild(list);
+  return section;
+}
+
+function renderProfile() {
+  const container = dom.profileView;
+  if (!container) return;
+  const p = state.profile;
+  clear(container);
+  if (!state.user || !p.active) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  if (p.status === 'ready') {
+    const displayName = p.displayName || 'Участник';
+    document.title = `${displayName} — The Rescue`;
+    const own = Boolean(state.user && p.id === state.user.id);
+    container.appendChild(buildProfileHero(p, own));
+    if (own) {
+      container.appendChild(el('div', { class: 'profile-actions', 'aria-label': 'Управление профилем' },
+        el('button', { type: 'button', class: 'btn btn-outline', id: 'profile-edit-btn', 'data-action': 'edit-profile' },
+          icon('edit'), 'Редактировать профиль'),
+        el('button', { type: 'button', class: 'btn btn-primary', id: 'profile-add-character-btn', 'data-action': 'add-character' },
+          icon('plus'), 'Добавить персонажа'),
+      ));
+    }
+    container.appendChild(buildProfileGallery(p, own));
+    return;
+  }
+  if (p.status === 'notfound') {
+    document.title = 'Профиль не найден — The Rescue';
+    container.appendChild(buildProfileMessage({
+      iconName: 'users',
+      title: 'Профиль не найден',
+      text: 'Возможно, ссылка устарела или участник сменил ник. Проверьте адрес или вернитесь к локациям сообщества.',
+    }));
+    return;
+  }
+  if (p.status === 'error') {
+    document.title = 'Профиль — The Rescue';
+    container.appendChild(buildProfileMessage({
+      iconName: 'alert',
+      error: true,
+      title: 'Не удалось загрузить профиль',
+      text: p.error || 'Проверьте подключение к интернету и попробуйте ещё раз.',
+      retry: true,
+    }));
+    return;
+  }
+  document.title = 'Профиль — The Rescue';
+  container.appendChild(buildProfileLoading());
+}
+
+function onProfileClick(event) {
+  const target = event.target.closest('[data-action]');
+  if (!target || !dom.profileView.contains(target)) return;
+  const action = target.dataset.action;
+  if (action === 'profile-home') goHome();
+  else if (action === 'profile-retry') retryProfile();
+  else if (action === 'edit-profile') openProfileDialog();
+  else if (action === 'add-character') openCharacterDialog({ mode: 'create' });
+  else if (action === 'edit-character') openCharacterDialog({ mode: 'edit', id: target.dataset.characterId });
+  else if (action === 'delete-character') openCharacterDeleteDialog(target.dataset.characterId);
+}
+
+function canManageOwnProfile() {
+  return Boolean(state.user && state.profile.active && state.profile.status === 'ready' && state.profile.id === state.user.id);
+}
+
+function sortProfileCharacters(list) {
+  return [...list].sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || String(a.id).localeCompare(String(b.id)));
+}
+
+function normalizeCharacterRow(row, fallback = {}) {
+  if (!row || typeof row !== 'object') return fallback && fallback.id ? { ...fallback } : null;
+  const id = row.id !== null && row.id !== undefined ? String(row.id) : (fallback.id ? String(fallback.id) : '');
+  if (!id) return null;
+  const rawOrder = row.sort_order !== undefined && row.sort_order !== null
+    ? row.sort_order
+    : (row.order !== undefined && row.order !== null ? row.order : fallback.order);
+  return {
+    id,
+    name: String(row.name ?? fallback.name ?? ''),
+    race: String(row.race ?? fallback.race ?? ''),
+    age: String(row.age_label ?? row.age ?? fallback.age ?? ''),
+    avatar: String(row.avatar_data ?? row.avatar ?? fallback.avatar ?? ''),
+    order: Number.isFinite(Number(rawOrder)) ? Number(rawOrder) : 0,
+  };
+}
+
+function isUniqueUsernameError(error) {
+  if (!error) return false;
+  const code = String(error.code || '');
+  return error.status === 409 || code === '23505';
+}
+
+function friendlyProfileError(error) {
+  if (error && error.status === 403) return 'Недостаточно прав для изменения профиля.';
+  return humanizeError(error, 'generic');
+}
+
+function friendlyCharacterError(error) {
+  if (error && error.userMessage) return error.userMessage;
+  if (error && error.status === 403) return 'Недостаточно прав для этого действия.';
+  if (error && String(error.code || '') === '23514') return 'Некоторые поля заполнены неверно. Проверьте подписи и портрет.';
+  return humanizeError(error, 'generic');
+}
+
+/* ========================================================================== */
+/* Own profile dialog                                                         */
+/* ========================================================================== */
+
+function updateProfileCounters() {
+  dom.profileDisplayNameCount.textContent = `${formatInt(dom.profileDisplayName.value.length)} / ${formatInt(DISPLAY_NAME_MAX)}`;
+  dom.profileUsernameCount.textContent = `${formatInt(dom.profileUsernameInput.value.length)} / ${formatInt(USERNAME_MAX)}`;
+}
+
+function clearProfileFormErrors() {
+  dom.profileFormError.hidden = true;
+  dom.profileFormError.textContent = '';
+  setFieldError(dom.profileDisplayName, dom.profileDisplayNameError, '');
+  setFieldError(dom.profileUsernameInput, dom.profileUsernameError, '');
+}
+
+function openProfileDialog() {
+  if (!canManageOwnProfile() || state.profileDialog.open) return;
+  clearProfileFormErrors();
+  dom.profileDisplayName.value = state.profile.displayName || state.user.displayName || '';
+  dom.profileUsernameInput.value = state.profile.username || '';
+  updateProfileCounters();
+  state.profileDialog.sending = false;
+  dom.profileDialogClose.disabled = false;
+  dom.profileCancel.disabled = false;
+  setBusy(dom.profileSave, false, 'Сохраняем…', 'Сохранить профиль');
+  state.profileDialog.open = true;
+  if (typeof dom.profileDialog.showModal === 'function') dom.profileDialog.showModal();
+  else dom.profileDialog.setAttribute('open', '');
+  window.requestAnimationFrame(() => {
+    try { dom.profileDisplayName.focus({ preventScroll: true }); } catch { /* ignore */ }
+  });
+}
+
+function closeProfileDialog() {
+  if (state.profileDialog.sending) return;
+  state.profileDialog.open = false;
+  if (dom.profileDialog.open) dom.profileDialog.close();
+  else dom.profileDialog.removeAttribute('open');
+}
+
+function onProfileFormInput(event) {
+  const target = event.target;
+  if (target === dom.profileDisplayName) setFieldError(dom.profileDisplayName, dom.profileDisplayNameError, '');
+  else if (target === dom.profileUsernameInput) setFieldError(dom.profileUsernameInput, dom.profileUsernameError, '');
+  dom.profileFormError.hidden = true;
+  dom.profileFormError.textContent = '';
+  updateProfileCounters();
+}
+
+/** Lower-case Latin handle; blank means "no public nickname". */
+function normalizeUsernameInput(raw) {
+  let value = singleLine(raw).toLowerCase().replace(/^@+/, '');
+  return value;
+}
+
+async function onProfileSubmit(event) {
+  event.preventDefault();
+  if (state.profileDialog.sending || !canManageOwnProfile()) return;
+  clearProfileFormErrors();
+  const displayName = singleLine(dom.profileDisplayName.value);
+  const username = normalizeUsernameInput(dom.profileUsernameInput.value) || null;
+  let valid = true;
+  if (!displayName) {
+    setFieldError(dom.profileDisplayName, dom.profileDisplayNameError, 'Введите имя для сообщества.');
+    valid = false;
+  } else if (charLength(displayName) > DISPLAY_NAME_MAX) {
+    setFieldError(dom.profileDisplayName, dom.profileDisplayNameError, `Имя не должно превышать ${DISPLAY_NAME_MAX} символов.`);
+    valid = false;
+  }
+  if (username) {
+    if (charLength(username) > USERNAME_MAX) {
+      setFieldError(dom.profileUsernameInput, dom.profileUsernameError, `Ник не должен превышать ${USERNAME_MAX} символов.`);
+      valid = false;
+    } else if (!/^[a-z0-9_-]+$/.test(username)) {
+      setFieldError(dom.profileUsernameInput, dom.profileUsernameError, 'Ник может содержать только латинские буквы, цифры, дефис и подчёркивание — без пробелов.');
+      valid = false;
+    }
+  }
+  if (!valid) {
+    const firstInvalid = dom.profileForm.querySelector('[aria-invalid="true"]');
+    if (firstInvalid) firstInvalid.focus();
+    return;
+  }
+  dom.profileUsernameInput.value = username || '';
+  const epoch = state.epoch;
+  const userId = state.user.id;
+  const previousUsername = state.profile.username || null;
+  state.profileDialog.sending = true;
+  setBusy(dom.profileSave, true, 'Сохраняем…', 'Сохранить профиль');
+  dom.profileDialogClose.disabled = true;
+  dom.profileCancel.disabled = true;
+  try {
+    const saved = await api.updateOwnProfile(userId, { displayName, username });
+    if (epoch !== state.epoch) return;
+    const savedName = saved && typeof saved.display_name === 'string' ? singleLine(saved.display_name) : '';
+    const newName = savedName || displayName;
+    const newUsername = saved && Object.prototype.hasOwnProperty.call(saved, 'username')
+      ? (saved.username ? String(saved.username).toLowerCase() : null)
+      : username;
+    state.user.displayName = newName;
+    applyOwnProfile({
+      id: userId,
+      displayName: newName,
+      username: newUsername,
+      createdAt: (saved && saved.created_at) || state.profile.createdAt || state.myProfile?.createdAt || null,
+    });
+    state.profileDialog.sending = false;
+    dom.profileDialogClose.disabled = false;
+    dom.profileCancel.disabled = false;
+    setBusy(dom.profileSave, false, 'Сохраняем…', 'Сохранить профиль');
+    if (state.profile.active && state.profile.id === userId) {
+      state.profile.displayName = newName;
+      state.profile.username = newUsername;
+      if (newUsername !== previousUsername) {
+        const canonicalHandle = newUsername || userId;
+        state.profile.handle = canonicalHandle;
+        const nextHash = `#/profile/${encodeURIComponent(canonicalHandle)}`;
+        if (location.hash !== nextHash) replaceHashSilently(nextHash);
+      }
+      renderProfile();
+    }
+    closeProfileDialog();
+    showToast('Профиль сохранён.');
+  } catch (error) {
+    if (epoch !== state.epoch) return;
+    state.profileDialog.sending = false;
+    dom.profileDialogClose.disabled = false;
+    dom.profileCancel.disabled = false;
+    setBusy(dom.profileSave, false, 'Сохраняем…', 'Сохранить профиль');
+    if (isSessionError(error)) { await handleSessionExpired(); return; }
+    if (isUniqueUsernameError(error)) {
+      setFieldError(dom.profileUsernameInput, dom.profileUsernameError, 'Этот ник уже занят. Выберите другой.');
+      dom.profileUsernameInput.focus();
+    } else {
+      dom.profileFormError.textContent = friendlyProfileError(error);
+      dom.profileFormError.hidden = false;
+    }
+  }
+}
+
+/* ========================================================================== */
+/* Character editor: crop/scale to WebP, create, update, confirmed delete     */
+/* ========================================================================== */
+
+function userFacingError(message) {
+  const error = new Error(message);
+  error.userMessage = message;
+  return error;
+}
+
+function updateCharacterCounters() {
+  dom.characterNameCount.textContent = `${formatInt(dom.characterName.value.length)} / ${formatInt(CHARACTER_NAME_MAX)}`;
+  dom.characterRaceCount.textContent = `${formatInt(dom.characterRace.value.length)} / ${formatInt(CHARACTER_RACE_MAX)}`;
+  dom.characterAgeCount.textContent = `${formatInt(dom.characterAge.value.length)} / ${formatInt(CHARACTER_AGE_MAX)}`;
+}
+
+function syncCharacterPreview() {
+  const d = state.characterDialog;
+  const src = d.avatarData || d.existingAvatar || '';
+  const loading = Boolean(d.processing);
+  dom.characterPreview.classList.toggle('is-loading', loading);
+  dom.characterPreview.dataset.state = loading ? 'loading' : (src ? 'ready' : 'empty');
+  dom.characterPreviewLoading.hidden = !loading;
+  dom.characterPreviewPlaceholder.hidden = loading || Boolean(src);
+  dom.characterPreviewImg.hidden = loading || !src;
+  if (src && !loading) {
+    if (dom.characterPreviewImg.getAttribute('src') !== src) dom.characterPreviewImg.src = src;
+    dom.characterPreviewImg.alt = 'Предпросмотр портрета персонажа';
+  } else if (!loading) {
+    dom.characterPreviewImg.removeAttribute('src');
+  }
+}
+
+function syncCharacterSaveState() {
+  const d = state.characterDialog;
+  const editing = d.mode === 'edit';
+  const idleLabel = editing ? 'Сохранить изменения' : 'Добавить персонажа';
+  const sendingLabel = editing ? 'Сохраняем…' : 'Добавляем…';
+  dom.characterSave.disabled = Boolean(d.sending || d.processing);
+  dom.characterSave.classList.toggle('is-busy', Boolean(d.sending));
+  dom.characterSave.setAttribute('aria-busy', d.sending ? 'true' : 'false');
+  const label = dom.characterSave.querySelector('[data-btn-label]');
+  if (label) label.textContent = d.sending ? sendingLabel : idleLabel;
+  dom.characterPhoto.disabled = Boolean(d.sending);
+  dom.characterDialogClose.disabled = Boolean(d.sending);
+  dom.characterCancel.disabled = Boolean(d.sending);
+}
+
+function clearCharacterErrors() {
+  dom.characterFormError.hidden = true;
+  dom.characterFormError.textContent = '';
+  setFieldError(dom.characterName, dom.characterNameError, '');
+  setFieldError(dom.characterRace, dom.characterRaceError, '');
+  setFieldError(dom.characterAge, dom.characterAgeError, '');
+  setFieldError(dom.characterPhoto, dom.characterPhotoError, '');
+}
+
+function openCharacterDialog({ mode = 'create', id = null } = {}) {
+  if (!canManageOwnProfile() || state.characterDialog.open) return;
+  const editing = mode === 'edit';
+  const character = editing ? state.profile.characters.find((c) => c.id === String(id)) : null;
+  if (editing && !character) return;
+  const previous = state.characterDialog;
+  previous.processingSeq = (previous.processingSeq || 0) + 1;
+  state.characterDialog = {
+    open: true,
+    mode: editing ? 'edit' : 'create',
+    id: editing ? character.id : null,
+    existingAvatar: editing ? (character.avatar || '') : '',
+    avatarData: null,
+    processing: false,
+    processingSeq: previous.processingSeq + 1,
+    sending: false,
+  };
+  dom.characterForm.reset();
+  clearCharacterErrors();
+  dom.characterDialogTitle.textContent = editing ? 'Изменить персонажа' : 'Добавить персонажа';
+  dom.characterName.value = editing ? character.name : '';
+  dom.characterRace.value = editing ? character.race : '';
+  dom.characterAge.value = editing ? character.age : '';
+  dom.characterPhotoHint.textContent = editing
+    ? 'JPEG, PNG, WebP или GIF до 15 МБ. Если не выбирать файл, останется текущий портрет.'
+    : 'JPEG, PNG, WebP или GIF до 15 МБ. Портрет кадрируется по центру в формат 256 × 376.';
+  updateCharacterCounters();
+  syncCharacterPreview();
+  syncCharacterSaveState();
+  if (typeof dom.characterDialog.showModal === 'function') dom.characterDialog.showModal();
+  else dom.characterDialog.setAttribute('open', '');
+  window.requestAnimationFrame(() => {
+    try { dom.characterName.focus({ preventScroll: true }); } catch { /* ignore */ }
+  });
+}
+
+function closeCharacterDialog() {
+  if (state.characterDialog.sending) return;
+  state.characterDialog.processingSeq = (state.characterDialog.processingSeq || 0) + 1;
+  state.characterDialog.processing = false;
+  state.characterDialog.open = false;
+  if (dom.characterDialog.open) dom.characterDialog.close();
+  else dom.characterDialog.removeAttribute('open');
+}
+
+function onCharacterInput(event) {
+  const target = event.target;
+  if (target === dom.characterName) setFieldError(dom.characterName, dom.characterNameError, '');
+  else if (target === dom.characterRace) setFieldError(dom.characterRace, dom.characterRaceError, '');
+  else if (target === dom.characterAge) setFieldError(dom.characterAge, dom.characterAgeError, '');
+  else if (target === dom.characterPhoto) return;
+  dom.characterFormError.hidden = true;
+  dom.characterFormError.textContent = '';
+  updateCharacterCounters();
+}
+
+function readCharacterFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(userFacingError('Не удалось прочитать файл. Попробуйте выбрать другое изображение.'));
+    reader.onabort = () => reject(userFacingError('Чтение файла прервано. Попробуйте ещё раз.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadCharacterImage(src) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.decoding = 'async';
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(userFacingError('Не удалось открыть изображение. Выберите файл JPEG, PNG, WebP или GIF.'));
+    image.src = src;
+  });
+}
+
+/**
+ * Turn any browser-decodable image into a 256×376 center-cropped WebP portrait.
+ * The same math as object-fit: cover — fill the frame, crop the overflowing axis.
+ */
+async function processCharacterImage(file) {
+  const dataUrl = await readCharacterFile(file);
+  const image = await loadCharacterImage(dataUrl);
+  const sourceWidth = image.naturalWidth || image.width;
+  const sourceHeight = image.naturalHeight || image.height;
+  if (!sourceWidth || !sourceHeight) throw userFacingError('Не удалось определить размер изображения. Попробуйте другой файл.');
+  if (Math.max(sourceWidth, sourceHeight) > MAX_AVATAR_SOURCE_SIDE) {
+    throw userFacingError('Изображение слишком большое по размерам. Выберите файл поменьше.');
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = AVATAR_WIDTH;
+  canvas.height = AVATAR_HEIGHT;
+  let output = '';
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('canvas_unavailable');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const scale = Math.max(AVATAR_WIDTH / sourceWidth, AVATAR_HEIGHT / sourceHeight);
+    const drawWidth = sourceWidth * scale;
+    const drawHeight = sourceHeight * scale;
+    ctx.drawImage(image, (AVATAR_WIDTH - drawWidth) / 2, (AVATAR_HEIGHT - drawHeight) / 2, drawWidth, drawHeight);
+    output = canvas.toDataURL('image/webp', AVATAR_WEBP_QUALITY);
+  } catch {
+    throw userFacingError('Не удалось подготовить портрет. Попробуйте другое изображение.');
+  }
+  if (!output || !output.startsWith('data:image/webp;base64,')) {
+    throw userFacingError('Браузер не смог сохранить портрет в формате WebP. Откройте The Rescue в актуальной версии Chrome, Edge или Firefox.');
+  }
+  if (output.length > MAX_AVATAR_DATA_LENGTH) {
+    throw userFacingError('Портрет получился слишком большим. Попробуйте другое изображение.');
+  }
+  return output;
+}
+
+async function onCharacterPhotoChange() {
+  const d = state.characterDialog;
+  if (!d.open) return;
+  const seq = ++d.processingSeq;
+  const file = dom.characterPhoto.files && dom.characterPhoto.files[0];
+  setFieldError(dom.characterPhoto, dom.characterPhotoError, '');
+  d.avatarData = null;
+  if (!file) {
+    d.processing = false;
+    syncCharacterPreview();
+    syncCharacterSaveState();
+    return;
+  }
+  const type = String(file.type || '').toLowerCase();
+  let problem = '';
+  if (!type || !type.startsWith('image/')) {
+    problem = 'Выберите файл изображения: JPEG, PNG, WebP или GIF.';
+  } else if (file.size <= 0) {
+    problem = 'Файл пуст. Выберите другое изображение.';
+  } else if (file.size > MAX_AVATAR_FILE_BYTES) {
+    const megabytes = (file.size / (1024 * 1024)).toFixed(1).replace('.', ',');
+    problem = `Файл слишком большой (${megabytes} МБ). Максимум — 15 МБ. Выберите изображение поменьше.`;
+  }
+  if (problem) {
+    d.processing = false;
+    setFieldError(dom.characterPhoto, dom.characterPhotoError, problem);
+    syncCharacterPreview();
+    syncCharacterSaveState();
+    return;
+  }
+  d.processing = true;
+  syncCharacterPreview();
+  syncCharacterSaveState();
+  try {
+    const result = await processCharacterImage(file);
+    if (seq !== d.processingSeq || !d.open || state.characterDialog !== d) return;
+    d.processing = false;
+    d.avatarData = result;
+    setFieldError(dom.characterPhoto, dom.characterPhotoError, '');
+    syncCharacterPreview();
+    syncCharacterSaveState();
+  } catch (error) {
+    if (seq !== d.processingSeq || !d.open || state.characterDialog !== d) return;
+    d.processing = false;
+    d.avatarData = null;
+    setFieldError(dom.characterPhoto, dom.characterPhotoError, friendlyCharacterError(error));
+    syncCharacterPreview();
+    syncCharacterSaveState();
+  }
+}
+
+async function onCharacterSubmit(event) {
+  event.preventDefault();
+  const d = state.characterDialog;
+  if (!d.open || d.sending || d.processing) return;
+  if (!canManageOwnProfile()) { closeCharacterDialog(); return; }
+  clearCharacterErrors();
+  const name = dom.characterName.value.trim();
+  const race = dom.characterRace.value.trim();
+  const age = dom.characterAge.value.trim();
+  let valid = true;
+  if (!name) {
+    setFieldError(dom.characterName, dom.characterNameError, 'Введите имя персонажа.');
+    valid = false;
+  } else if (charLength(name) > CHARACTER_NAME_MAX) {
+    setFieldError(dom.characterName, dom.characterNameError, `Имя не должно превышать ${CHARACTER_NAME_MAX} символов.`);
+    valid = false;
+  }
+  if (charLength(race) > CHARACTER_RACE_MAX) {
+    setFieldError(dom.characterRace, dom.characterRaceError, `Раса не должна превышать ${CHARACTER_RACE_MAX} символов.`);
+    valid = false;
+  }
+  if (charLength(age) > CHARACTER_AGE_MAX) {
+    setFieldError(dom.characterAge, dom.characterAgeError, `Возраст не должен превышать ${CHARACTER_AGE_MAX} символов.`);
+    valid = false;
+  }
+  const avatar = d.avatarData || (d.mode === 'edit' ? d.existingAvatar : '');
+  if (!avatar) {
+    setFieldError(dom.characterPhoto, dom.characterPhotoError, d.mode === 'edit'
+      ? 'Не удалось загрузить портрет. Выберите файл заново.'
+      : 'Добавьте портрет персонажа — без него карточка не появится в галерее.');
+    valid = false;
+  }
+  if (!valid) {
+    const firstInvalid = dom.characterForm.querySelector('[aria-invalid="true"]');
+    if (firstInvalid) firstInvalid.focus();
+    return;
+  }
+  const epoch = state.epoch;
+  const userId = state.user.id;
+  const editing = d.mode === 'edit';
+  const editingId = d.id;
+  d.sending = true;
+  syncCharacterSaveState();
+  try {
+    if (!editing) {
+      const order = state.profile.characters.reduce((max, c) => Math.max(max, Number(c.order) || 0), 0) + 1;
+      const created = await api.createCharacter({ ownerId: userId, name, race, age, avatar, order });
+      if (epoch !== state.epoch) return;
+      const normalized = normalizeCharacterRow(created, { name, race, age, avatar, order });
+      if (!normalized || !normalized.id) throw userFacingError('Не удалось сохранить персонажа. Обновите страницу и попробуйте ещё раз.');
+      if (state.profile.active && state.profile.id === userId) {
+        state.profile.characters = sortProfileCharacters([
+          ...state.profile.characters.filter((c) => c.id !== normalized.id),
+          normalized,
+        ]);
+        renderProfile();
+      }
+      d.sending = false;
+      syncCharacterSaveState();
+      closeCharacterDialog();
+      showToast('Персонаж добавлен в галерею.');
+    } else {
+      const fields = { name, race, age_label: age };
+      if (d.avatarData) fields.avatar_data = d.avatarData;
+      const updated = await api.updateCharacter(editingId, fields);
+      if (epoch !== state.epoch) return;
+      if (state.profile.active && state.profile.id === userId) {
+        state.profile.characters = sortProfileCharacters(state.profile.characters.map((c) => (c.id === editingId
+          ? normalizeCharacterRow(updated, { ...c, name, race, age, avatar: fields.avatar_data || c.avatar })
+          : c)));
+        renderProfile();
+      }
+      d.sending = false;
+      syncCharacterSaveState();
+      closeCharacterDialog();
+      showToast('Персонаж обновлён.');
+    }
+  } catch (error) {
+    if (epoch !== state.epoch) return;
+    d.sending = false;
+    syncCharacterSaveState();
+    if (isSessionError(error)) { await handleSessionExpired(); return; }
+    dom.characterFormError.textContent = friendlyCharacterError(error);
+    dom.characterFormError.hidden = false;
+  }
+}
+
+function openCharacterDeleteDialog(id) {
+  if (!canManageOwnProfile() || state.characterDelete.open) return;
+  const character = state.profile.characters.find((c) => c.id === String(id));
+  if (!character) return;
+  state.characterDelete = { open: true, id: character.id, sending: false };
+  dom.characterDeleteText.textContent = `Персонаж «${character.name}» и его портрет будут удалены с вашей страницы. Это действие нельзя отменить.`;
+  dom.characterDeleteError.hidden = true;
+  dom.characterDeleteError.textContent = '';
+  dom.characterDeleteClose.disabled = false;
+  dom.characterDeleteCancel.disabled = false;
+  setBusy(dom.characterDeleteConfirm, false, 'Удаляем…', 'Удалить навсегда');
+  if (typeof dom.characterDeleteDialog.showModal === 'function') dom.characterDeleteDialog.showModal();
+  else dom.characterDeleteDialog.setAttribute('open', '');
+  window.requestAnimationFrame(() => {
+    try { dom.characterDeleteCancel.focus({ preventScroll: true }); } catch { /* ignore */ }
+  });
+}
+
+function closeCharacterDeleteDialog() {
+  if (state.characterDelete.sending) return;
+  state.characterDelete.open = false;
+  state.characterDelete.id = null;
+  if (dom.characterDeleteDialog.open) dom.characterDeleteDialog.close();
+  else dom.characterDeleteDialog.removeAttribute('open');
+}
+
+async function onCharacterDeleteConfirm() {
+  const id = state.characterDelete.id;
+  if (!id || state.characterDelete.sending || !canManageOwnProfile()) return;
+  const epoch = state.epoch;
+  const userId = state.user.id;
+  state.characterDelete.sending = true;
+  setBusy(dom.characterDeleteConfirm, true, 'Удаляем…', 'Удалить навсегда');
+  dom.characterDeleteClose.disabled = true;
+  dom.characterDeleteCancel.disabled = true;
+  dom.characterDeleteError.hidden = true;
+  dom.characterDeleteError.textContent = '';
+  try {
+    await api.deleteCharacter(id);
+    if (epoch !== state.epoch) return;
+    state.characterDelete.sending = false;
+    if (state.profile.active && state.profile.id === userId) {
+      state.profile.characters = state.profile.characters.filter((c) => c.id !== id);
+      renderProfile();
+    }
+    dom.characterDeleteClose.disabled = false;
+    dom.characterDeleteCancel.disabled = false;
+    setBusy(dom.characterDeleteConfirm, false, 'Удаляем…', 'Удалить навсегда');
+    closeCharacterDeleteDialog();
+    showToast('Персонаж удалён.');
+  } catch (error) {
+    if (epoch !== state.epoch) return;
+    state.characterDelete.sending = false;
+    dom.characterDeleteClose.disabled = false;
+    dom.characterDeleteCancel.disabled = false;
+    setBusy(dom.characterDeleteConfirm, false, 'Удаляем…', 'Удалить навсегда');
+    if (isSessionError(error)) { await handleSessionExpired(); return; }
+    dom.characterDeleteError.textContent = friendlyCharacterError(error);
+    dom.characterDeleteError.hidden = false;
   }
 }
 

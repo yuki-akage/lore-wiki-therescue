@@ -111,6 +111,15 @@ export function normalizePost(row) {
   // The view coalesces reply_author even for roots; only trust it for actual replies.
   const replyAuthor = replyToId ? singleLine(row.reply_author ?? row.replyAuthor ?? '') : '';
   const replyBody = replyToId ? normalizeBody(row.reply_body ?? row.replyBody ?? '') : '';
+  // v1.4 multi-recipient replies: reply_target_ids lists every addressee post
+  // (primary first). Old/offline rows without the column fall back to the parent.
+  const rawTargets = Array.isArray(row.reply_target_ids ?? row.replyTargetIds) ? (row.reply_target_ids ?? row.replyTargetIds) : [];
+  const replyTargetIds = [];
+  for (const target of rawTargets) {
+    const targetId = asText(target);
+    if (targetId && !replyTargetIds.includes(targetId)) replyTargetIds.push(targetId);
+  }
+  if (replyToId && !replyTargetIds.includes(replyToId)) replyTargetIds.unshift(replyToId);
   const createdAt = row.created_at ?? row.createdAt ?? null;
   return {
     id,
@@ -121,6 +130,7 @@ export function normalizePost(row) {
     avatarUrl: row.avatar_url ?? row.avatarUrl ?? null,
     body: normalizeBody(row.body ?? row.content ?? ''),
     replyToId,
+    replyTargetIds,
     replyAuthor: replyAuthor || null,
     replyBody: replyBody || null,
     replyCreatedAt: replyToId ? (row.reply_created_at ?? row.replyCreatedAt ?? null) : null,
@@ -170,7 +180,7 @@ export function createdAsc(a, b) {
 
 function fingerprint(post) {
   return [
-    post.authorDisplay, post.body, post.replyToId, post.replyAuthor, post.replyBody,
+    post.authorDisplay, post.body, post.replyToId, (post.replyTargetIds || []).join(','), post.replyAuthor, post.replyBody,
     post.createdAt, post.replyCount ?? '', post.source ?? '', post.archive ? '1' : '0',
     post.editedAt ?? '', post.locationId ?? '',
   ].join('\u0001');
@@ -292,6 +302,12 @@ export function parseHashRoute(hash) {
   // Deep-link alias used by the Android shell: #/vk/<legacy_topic_id>.
   const vkMatch = raw.match(/^\/?vk\/(\d+)\/?$/);
   if (vkMatch) return { view: 'location', locationId: vkMatch[1], legacyTopicId: vkMatch[1] };
+  const profileMatch = raw.match(/^\/?profile\/([^/?#]+)\/?$/);
+  if (profileMatch) {
+    let handle = profileMatch[1];
+    try { handle = decodeURIComponent(handle); } catch { /* keep raw */ }
+    return { view: 'profile', handle };
+  }
   return { view: 'home', locationId: null };
 }
 
