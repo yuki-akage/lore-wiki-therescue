@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#220b14">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Интерактивный атлас мира The Rescue: нажмите на название локации на карте — и откроется её ролевая страница.">
+  <title>Атлас мира — The Rescue</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/brand/rose-symbol.svg">
+  <link rel="stylesheet" href="../css/fonts.css">
+  <link rel="stylesheet" href="css/atlas.css">
+</head>
+<body>
+  <div class="atlas-app">
+    <header class="atlas-bar" aria-label="Навигация по атласу">
+      <a class="atlas-brand" href="../" title="Вернуться в ролевую The Rescue">
+        <img src="../assets/brand/rose-symbol.svg" width="39" height="39" alt="">
+        <span class="atlas-brand__text">
+          <span class="atlas-brand__over">The Rescue · ролевая платформа</span>
+          <span class="atlas-brand__name">АТЛАС МИРА</span>
+        </span>
+      </a>
+
+      <div class="atlas-tabs" role="tablist" aria-label="Листы атласа">
+        <button type="button" class="atlas-tab" id="tab-world" role="tab" aria-selected="true" aria-controls="sheet-world" data-sheet="world">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M3.9 12h16.2M12 3.8c2.5 2.2 3.9 5 3.9 8.2s-1.4 6-3.9 8.2c-2.5-2.2-3.9-5-3.9-8.2s1.4-6 3.9-8.2z"/></svg>
+          Карта мира
+        </button>
+        <button type="button" class="atlas-tab" id="tab-city" role="tab" aria-selected="false" aria-controls="sheet-city" data-sheet="city" tabindex="-1">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V9l5-2.8V20M9 20V4l6 2.8V20M15 20V8.5l5 2.5V20M2.5 20h19M12 9.5v2M12 14v2M6.5 13v2M17.5 14.5v2"/></svg>
+          План Иллиора
+        </button>
+      </div>
+
+      <div class="atlas-search" id="atlas-search">
+        <svg class="atlas-search__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.7"/><path d="M16 16l4.4 4.4"/></svg>
+        <input id="atlas-search-input" type="search" placeholder="Найти локацию…" aria-label="Поиск локации по названию" aria-controls="atlas-search-results" aria-autocomplete="list" autocomplete="off" spellcheck="false" enterkeyhint="go">
+        <button type="button" class="atlas-search__clear" id="atlas-search-clear" aria-label="Очистить поиск">×</button>
+        <div class="atlas-search__results" id="atlas-search-results" role="listbox" aria-label="Найденные локации"></div>
+      </div>
+
+      <a class="atlas-back" href="../" title="Вернуться в ролевую"><span aria-hidden="true">←</span> В ролевую</a>
+    </header>
+
+    <main class="atlas-stage" id="atlas-stage">
+      <div class="atlas-loading" id="atlas-loading" role="status" aria-live="polite">
+        <div class="atlas-spinner" aria-hidden="true"></div>
+        <div id="atlas-loading-text">Разворачиваем карты…</div>
+      </div>
+
+      <div class="atlas-chip" aria-live="polite">
+        <span class="atlas-chip__mark" aria-hidden="true"></span>
+        <strong id="atlas-chip-title">Карта мира</strong>
+        <small id="atlas-chip-meta">76 наземных локаций · 5 во вставках</small>
+      </div>
+
+      <section class="atlas-sheet is-active" id="sheet-world" role="tabpanel" aria-labelledby="tab-world" data-sheet="world"></section>
+      <section class="atlas-sheet" id="sheet-city" role="tabpanel" aria-labelledby="tab-city" data-sheet="city" hidden></section>
+
+      <div class="atlas-hint" aria-hidden="true">
+        <kbd>Клик по названию</kbd> открыть локацию
+        <span class="atlas-hint__long">· колесо — масштаб · перетаскивание — панорама</span>
+      </div>
+
+      <div class="atlas-zoom" role="group" aria-label="Масштаб карты">
+        <button type="button" id="atlas-zoom-in" aria-label="Приблизить карту" title="Приблизить">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.4"/><path d="M16 16l4.3 4.3M10.8 8v5.6M8 10.8h5.6"/></svg>
+        </button>
+        <button type="button" id="atlas-zoom-out" aria-label="Отдалить карту" title="Отдалить">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.4"/><path d="M16 16l4.3 4.3M8 10.8h5.6"/></svg>
+        </button>
+        <button type="button" id="atlas-zoom-fit" aria-label="Показать весь лист" title="Показать весь лист">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+        </button>
+      </div>
+    </main>
+  </div>
+
+  <div class="atlas-tip" id="atlas-tip" role="tooltip" aria-hidden="true">
+    <div class="atlas-tip__inner">
+      <p class="atlas-tip__eyebrow"><span class="atlas-tip__dot" id="tip-dot"></span><span id="tip-region"></span></p>
+      <h2 class="atlas-tip__title" id="tip-title"></h2>
+      <p class="atlas-tip__text" id="tip-text"></p>
+      <p class="atlas-tip__note" id="tip-note" hidden><b>К карте:</b><span id="tip-note-text"></span></p>
+      <p class="atlas-tip__go"><span>Нажмите, чтобы открыть локацию</span><span aria-hidden="true">→</span></p>
+    </div>
+  </div>
+
+  <noscript>
+    <div style="position:fixed;inset:0;z-index:999;display:grid;place-items:center;padding:24px;background:#220b14;color:#fbf1d9;text-align:center;font:18px/1.5 sans-serif">Для интерактивной карты включите JavaScript. Статичные листы атласа доступны в разделе «Карта мира».</div>
+  </noscript>
+  <script src="js/catalog.js" defer></script>
+  <script src="js/atlas.js" defer></script>
+</body>
+</html>
