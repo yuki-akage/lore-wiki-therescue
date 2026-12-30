@@ -6,7 +6,7 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-const CACHE = 'the-rescue-shell-v1';
+const CACHE = 'the-rescue-shell-v3';
 
 const SHELL = [
   './index.html',

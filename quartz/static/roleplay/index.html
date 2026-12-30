@@ -125,6 +125,7 @@
             </div>
             <p class="field__hint" id="auth-password-hint" hidden>Минимум 6 символов.</p>
             <p class="field__error" id="auth-password-error" hidden></p>
+            <p class="auth-forgot" id="auth-forgot-wrap"><button type="button" class="link-btn" id="auth-forgot-btn">Забыли пароль?</button></p>
           </div>
 
           <div id="signup-note" class="notice notice--paper" hidden>
@@ -267,6 +268,38 @@
   <!-- ===================================================================== -->
   <!-- Create location dialog                                                -->
   <!-- ===================================================================== -->
+  <dialog id="recovery-dialog" class="dialog" aria-labelledby="recovery-title" aria-describedby="recovery-intro">
+    <div class="dialog__panel">
+      <div class="dialog__head">
+        <div>
+          <p class="eyebrow">Возвращение в игру</p>
+          <h2 id="recovery-title" class="dialog__title">Новый пароль</h2>
+        </div>
+        <button type="button" class="icon-btn dialog__close" id="recovery-close" aria-label="Закрыть окно">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <p id="recovery-intro" class="dialog__intro">Вы перешли по ссылке восстановления. Придумайте новый пароль — им вы будете входить в The Rescue в следующий раз.</p>
+      <form id="recovery-form" class="dialog__form" novalidate>
+        <div id="recovery-form-error" class="form-error" role="alert" hidden></div>
+        <div class="field">
+          <label class="field__label" for="recovery-password">Новый пароль</label>
+          <input class="input" id="recovery-password" name="new_password" type="password" autocomplete="new-password" minlength="6" placeholder="Минимум 6 символов" required aria-describedby="recovery-password-error">
+          <p class="field__error" id="recovery-password-error" hidden></p>
+        </div>
+        <div class="field">
+          <label class="field__label" for="recovery-confirm">Повторите пароль</label>
+          <input class="input" id="recovery-confirm" name="confirm_password" type="password" autocomplete="new-password" placeholder="Ещё раз" required aria-describedby="recovery-confirm-error">
+          <p class="field__error" id="recovery-confirm-error" hidden></p>
+        </div>
+        <div class="dialog__actions">
+          <button type="button" class="btn btn-outline" id="recovery-later">Позже</button>
+          <button type="submit" class="btn btn-primary" id="recovery-submit"><span class="spinner spinner--btn" aria-hidden="true"></span><span data-btn-label>Сохранить пароль</span></button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
   <dialog id="create-dialog" class="dialog" aria-labelledby="create-title" aria-describedby="create-intro">
     <div class="dialog__panel">
       <div class="dialog__head">
