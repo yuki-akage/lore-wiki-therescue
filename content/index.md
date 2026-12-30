@@ -80,7 +80,93 @@ title: Главная
   background: rgba(185, 35, 35, 0.3);
   color: #ffffff !important;
 }
+
+/* The Rescue: собственная ролевая площадка */
+.lore-roleplay {
+  position: relative;
+  overflow: hidden;
+  margin: 1.7rem 0 2rem;
+  padding: 1.6rem 1.75rem 1.5rem;
+  color: #fff5e8;
+  background:
+    radial-gradient(circle at 92% 8%, rgba(255, 183, 92, .20), transparent 36%),
+    linear-gradient(135deg, #521220 0%, #34101a 55%, #201118 100%);
+  border: 1px solid rgba(224, 170, 96, .58);
+  border-radius: 14px;
+  box-shadow: 0 14px 32px rgba(15, 4, 8, .26);
+}
+.lore-roleplay::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 5px;
+  background: linear-gradient(#f0c477, #b96232);
+}
+.lore-roleplay-kicker {
+  margin-bottom: .5rem;
+  color: #efc987;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: .72rem;
+  font-weight: 600;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+.lore-roleplay-title {
+  margin: 0 0 .65rem !important;
+  color: #fff7eb !important;
+  font-family: "Schibsted Grotesk", Georgia, serif;
+  font-size: clamp(1.65rem, 4vw, 2.2rem);
+  font-weight: 700;
+  line-height: 1.13;
+}
+.lore-roleplay-text {
+  max-width: 47rem;
+  margin: 0 0 1.15rem;
+  color: #f3dfd4;
+  font-size: 1rem;
+  line-height: 1.65;
+}
+.lore-roleplay-action {
+  display: inline-flex;
+  align-items: center;
+  gap: .7rem;
+  padding: .82rem 1.3rem;
+  color: #4b1320 !important;
+  background: linear-gradient(180deg, #ffe2a6, #edbd6f);
+  border: 1px solid #ffedc4;
+  border-radius: 8px;
+  box-shadow: 0 5px 16px rgba(0, 0, 0, .28);
+  font-family: "Schibsted Grotesk", sans-serif;
+  font-size: 1.04rem;
+  font-weight: 700;
+  text-decoration: none !important;
+  transition: transform .18s ease, box-shadow .18s ease, filter .18s ease;
+}
+.lore-roleplay-action:hover {
+  color: #35101a !important;
+  filter: brightness(1.06);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .36);
+}
+.lore-roleplay-note {
+  margin: .85rem 0 0;
+  color: #e3c8bd;
+  font-size: .83rem;
+  line-height: 1.55;
+}
+@media (max-width: 600px) {
+  .lore-roleplay { padding: 1.25rem 1.15rem 1.2rem 1.35rem; border-radius: 11px; }
+  .lore-roleplay-action { width: 100%; justify-content: center; text-align: center; }
+}
 </style>
+
+<div class="lore-roleplay" role="region" aria-label="Ролевая площадка The Rescue">
+  <div class="lore-roleplay-kicker">Project «The Rescue» · ролевая площадка</div>
+  <h3 class="lore-roleplay-title">Обсуждения теперь можно вести здесь</h3>
+  <p class="lore-roleplay-text">567 постов из обсуждений локаций за последние три года уже перенесены. Создавайте новые локации, публикуйте посты и отвечайте конкретным авторам — с компьютера и телефона в одной общей базе.</p>
+  <a class="lore-roleplay-action" href="./static/roleplay/"><span>Войти в ролевую The Rescue</span><span aria-hidden="true">→</span></a>
+  <p class="lore-roleplay-note">Вход и регистрация по e-mail и паролю. Открывается в браузере компьютера или телефона; можно установить как приложение. Тексты и аккаунты хранятся в защищённой базе сообщества.</p>
+</div>
 
 <div class="lore-tags">
   <span>Project «The Rescue»</span>
