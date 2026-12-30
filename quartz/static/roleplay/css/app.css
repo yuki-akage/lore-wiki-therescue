@@ -3584,3 +3584,10 @@ button.reply-quote:focus-visible {
     scroll-behavior: auto !important;
   }
 }
+
+/* Password recovery: unobtrusive link under the sign-in password + compact form. */
+.auth-forgot { margin: 6px 2px 0; text-align: right; font-size: 0.86rem; line-height: 1.4; }
+.auth-forgot[hidden] { display: none; }
+.auth-forgot .link-btn { font: inherit; }
+#recovery-dialog .dialog__actions { flex-wrap: wrap; }
+#recovery-dialog .dialog__actions .btn { flex: 1 1 150px; }
