@@ -6,10 +6,11 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-// v9 ships illustrated location covers alongside reply notifications,
-// welcome-first entry and the Android-safe atlas link. The version bump
-// atomically refreshes every cached shell asset.
-const CACHE = 'the-rescue-shell-v9';
+// v10 ships community-uploaded location covers, admin character management
+// and the create-location cover picker alongside illustrated archival covers,
+// reply notifications, welcome-first entry and the Android-safe atlas link.
+// The version bump atomically refreshes every cached shell asset.
+const CACHE = 'the-rescue-shell-v10';
 
 const SHELL = [
   './index.html',

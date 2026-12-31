@@ -194,7 +194,7 @@
             <span class="notif-badge" id="notif-badge" role="status" hidden></span>
             <span class="user-chip__text">
               <span class="user-chip__name" id="user-name">Участник</span>
-              <span class="user-chip__role">участник сообщества</span>
+              <span class="user-chip__role" id="user-chip-role">участник сообщества</span>
             </span>
           </button>
           <button type="button" class="btn btn-ghost btn-sm topbar__logout" id="logout-btn">
@@ -235,7 +235,7 @@
             <small class="catalog__members-tag">сообщество</small>
           </a>
 
-          <button type="button" class="btn btn-outline btn-block catalog__new" id="new-location-btn">
+          <button type="button" class="btn btn-outline btn-block catalog__new" id="new-location-btn" hidden>
             <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
             <span>Новая локация</span>
           </button>
@@ -303,7 +303,7 @@
           <div class="main-state__ornament"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></div>
           <h1 class="main-state__title">Здесь ещё нет локаций</h1>
           <p class="main-state__text">Откройте первое место для историй сообщества — дайте ему имя, регион и пару строк описания.</p>
-          <button type="button" class="btn btn-primary" id="main-create-btn"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Создать локацию</span></button>
+          <button type="button" class="btn btn-primary" id="main-create-btn" hidden><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Создать локацию</span></button>
         </div>
 
         <div id="main-missing" class="main-state" hidden>
@@ -392,6 +392,36 @@
           </div>
           <textarea class="input textarea" id="create-description-input" name="description" rows="5" maxlength="5000" placeholder="Какое это место, кто здесь живёт и какие истории в нём возможны?" required aria-describedby="create-description-error"></textarea>
           <p class="field__error" id="create-description-error" hidden></p>
+        </div>
+
+        <div class="field create-cover-field">
+          <div class="field__row">
+            <label class="field__label" for="create-cover-input" id="create-cover-label">Обложка локации <span class="field__optional">необязательно</span></label>
+          </div>
+          <div class="cover-picker" id="create-cover-picker">
+            <div class="cover-preview" id="create-cover-preview" data-state="empty" role="img" aria-label="Предпросмотр обложки локации">
+              <img class="cover-preview__img" id="create-cover-preview-img" alt="Предпросмотр обложки локации" width="1200" height="750" hidden>
+              <div class="cover-preview__placeholder" id="create-cover-placeholder">
+                <svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>
+                <span>Обложка 1200 × 750</span>
+                <small>Горизонтальное фото места</small>
+              </div>
+              <div class="cover-preview__loading" id="create-cover-loading" role="status" hidden>
+                <span class="spinner spinner--gold" aria-hidden="true"></span>
+                <span>Готовим обложку…</span>
+              </div>
+            </div>
+            <div class="cover-picker__controls">
+              <label class="btn btn-outline btn-sm cover-picker__pick" for="create-cover-input" id="create-cover-photo">
+                <svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>
+                <span data-cover-label>Выбрать обложку</span>
+                <input class="sr-only" id="create-cover-input" name="cover" type="file" accept="image/*" aria-describedby="create-cover-hint create-cover-error">
+              </label>
+              <button type="button" class="btn btn-ghost btn-sm cover-picker__remove" id="create-cover-remove" hidden>Убрать обложку</button>
+              <p class="field__hint cover-picker__hint" id="create-cover-hint">JPEG, PNG, WebP или GIF до 15 МБ. Кадрируем по центру в горизонтальный формат 1200 × 750 и сохраняем в WebP.</p>
+              <p class="field__error" id="create-cover-error" role="alert" hidden></p>
+            </div>
+          </div>
         </div>
 
         <div class="dialog__actions">
