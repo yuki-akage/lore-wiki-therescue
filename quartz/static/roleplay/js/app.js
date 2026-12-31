@@ -54,6 +54,8 @@ const state = {
   myProfileSeq: 0,
   // Public member directory route (#/members/): real active listed profiles only.
   directory: createDirectoryState(),
+  // Brand greeting page (#/welcome): a quiet threshold before the world.
+  welcome: createWelcomeState(),
   profileDialog: { open: false, sending: false },
   characterDialog: {
     open: false, mode: 'create', id: null, existingAvatar: '', avatarData: null,
@@ -143,6 +145,10 @@ function createDirectoryState(overrides = {}) {
     error: null,
     ...overrides,
   };
+}
+
+function createWelcomeState(overrides = {}) {
+  return { active: false, ...overrides };
 }
 
 /* ========================================================================== */
@@ -250,6 +256,7 @@ function cacheStaticDom() {
     createSubmit: $('create-submit'),
     profileView: $('profile-view'),
     membersView: $('members-view'),
+    welcomeView: $('welcome-view'),
     profileDialog: $('profile-dialog'),
     profileForm: $('profile-form'),
     profileFormError: $('profile-form-error'),
@@ -879,6 +886,7 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   state.reply = { activePostId: null, drafts: new Map() };
   state.profile = createProfileState();
   state.directory = createDirectoryState();
+  state.welcome = createWelcomeState();
   state.myProfile = null;
   state.myProfileSeq = 0;
   state.profileDialog = { open: false, sending: false };
@@ -898,6 +906,10 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   if (dom.membersView) {
     clear(dom.membersView);
     dom.membersView.hidden = true;
+  }
+  if (dom.welcomeView) {
+    clear(dom.welcomeView);
+    dom.welcomeView.hidden = true;
   }
   state.ui.renderedFeedLocation = null;
   state.ui.catalogOpen = false;
@@ -981,6 +993,7 @@ function enterApp(user) {
   const route = parseHashRoute(location.hash);
   if (route.view === 'profile') openProfile(route.handle);
   else if (route.view === 'members') openMembersDirectory();
+  else if (route.view === 'welcome') openWelcome();
   else startPolling();
   loadInitialLocations();
   loadMyProfile();
@@ -1084,8 +1097,13 @@ function routeAfterInitialLoad() {
     if (!state.directory.active) openMembersDirectory();
     return;
   }
+  if (route.view === 'welcome') {
+    if (!state.welcome.active) openWelcome();
+    return;
+  }
   if (state.profile.active) closeProfileView();
   if (state.directory.active) closeDirectoryView();
+  if (state.welcome.active) closeWelcomeView();
   if (route.view === 'location') {
     // Accepts canonical UUID, #/location/<legacy_topic_id> and #/vk/<legacy_topic_id>.
     const resolved = resolveLocationTarget(route, state.locations.items);
@@ -1122,6 +1140,10 @@ function handleRouteChange() {
     if (!state.directory.active) openMembersDirectory();
     return;
   }
+  if (route.view === 'welcome') {
+    if (!state.welcome.active) openWelcome();
+    return;
+  }
   if (!state.locations.loaded) {
     // A profile deep link can be shown before the catalog finishes loading;
     // leaving it early returns to the ordinary loading state with no residue.
@@ -1133,10 +1155,15 @@ function handleRouteChange() {
       closeDirectoryView();
       syncMainState();
     }
+    if (state.welcome.active) {
+      closeWelcomeView();
+      syncMainState();
+    }
     return;
   }
   if (state.profile.active) closeProfileView();
   if (state.directory.active) closeDirectoryView();
+  if (state.welcome.active) closeWelcomeView();
   if (route.view === 'location') {
     const resolved = resolveLocationTarget(route, state.locations.items);
     if (resolved) {
@@ -1170,6 +1197,20 @@ function handleRouteChange() {
 
 function syncMainState() {
   if (!dom.locationView) return;
+  if (state.user && state.welcome.active) {
+    // The greeting page owns the main column: no feed, profile or directory
+    // residue is visible behind it.
+    dom.locationView.hidden = true;
+    dom.mainLoading.hidden = true;
+    dom.mainError.hidden = true;
+    dom.mainEmpty.hidden = true;
+    dom.mainMissing.hidden = true;
+    if (dom.profileView) dom.profileView.hidden = true;
+    if (dom.membersView) dom.membersView.hidden = true;
+    if (dom.welcomeView) dom.welcomeView.hidden = false;
+    return;
+  }
+  if (dom.welcomeView) dom.welcomeView.hidden = true;
   if (state.user && state.profile.active) {
     // The profile owns the main column: location view and every catalog/feed
     // state are hidden, including while the profile itself is loading/failed.
@@ -1352,6 +1393,7 @@ function activateLocation(id, { fromRoute = true } = {}) {
   if (!loc) return;
   if (state.profile.active) closeProfileView();
   if (state.directory.active) closeDirectoryView();
+  if (state.welcome.active) closeWelcomeView();
   if (state.user && pollTimer === null) startPolling();
   const changed = state.selectedId !== id;
   state.selectedId = id;
@@ -1908,7 +1950,7 @@ function renderFeedErrorBanner() {
 
 function renderFeed() {
   const locationId = state.selectedId;
-  if (!locationId) return;
+  if (!locationId || state.welcome.active) return;
   const feed = getFeed(locationId);
   state.ui.renderedFeedLocation = locationId;
   clear(dom.feed);
@@ -2688,6 +2730,7 @@ function openProfile(handle) {
   if (!state.user) return;
   const clean = String(handle ?? '').trim().slice(0, 80);
   if (!clean) return;
+  if (state.welcome.active) closeWelcomeView();
   if (state.directory.active) closeDirectoryView();
   stopPolling();
   state.selectedId = null;
@@ -2807,6 +2850,7 @@ function membersLabel(n) {
 function openMembersDirectory() {
   if (!state.user) return;
   if (state.profile.active) closeProfileView();
+  if (state.welcome.active) closeWelcomeView();
   stopPolling();
   state.selectedId = null;
   state.reply.activePostId = null;
@@ -2990,6 +3034,99 @@ function onMembersClick(event) {
   const target = event.target.closest('[data-action]');
   if (!target || !dom.membersView.contains(target)) return;
   if (target.dataset.action === 'members-retry') openMembersDirectory();
+}
+
+/* ========================================================================== */
+/* Welcome page (#/welcome): the threshold of the Twilight World              */
+/* ========================================================================== */
+
+const WELCOME_PARAGRAPHS = Object.freeze([
+  'Странник, ты стоишь у ворот города, где закат окрашивает шпили в цвет старого вина, а в окнах таверн уже зажигают огни. Здесь не спрашивают, откуда ты пришёл и какую дорогу выбрал. Здесь важны лишь имя, которое ты назовёшь, и история, которую решишь рассказать.',
+  'The Rescue — это не просто летопись. Это общий костёр в ночи: каждый приносит свою искру, и вместе мы разгоняем тьму. Примерь судьбу героя или злодея, найди союзников, поспорь с драконом, открой дверь, которой ещё вчера не было, — этот мир достаточно велик, чтобы вместить все наши вымыслы.',
+  'Пусть твой путь будет нелёгким, но запоминающимся. Забудь о сомнениях хотя бы на вечер. Сделай вдох, отвори дверь — и войди. Твоя история уже ждёт первой строки.',
+]);
+
+function renderWelcome() {
+  const container = dom.welcomeView;
+  if (!container) return;
+  clear(container);
+  if (!state.user || !state.welcome.active) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  const speech = el('div', { class: 'welcome__speech' });
+  WELCOME_PARAGRAPHS.forEach((text, index) => {
+    speech.appendChild(el('p', {
+      class: `welcome__paragraph${index === 0 ? ' welcome__paragraph--first' : ''}`,
+    }, text));
+  });
+  container.appendChild(el('article', {
+    class: 'welcome-hero',
+    id: 'welcome-hero',
+    'aria-labelledby': 'welcome-title',
+  },
+    el('img', { class: 'welcome-hero__rose', src: 'assets/brand/rose-symbol.svg', alt: '', 'aria-hidden': 'true', width: '420', height: '420' }),
+    el('span', { class: 'welcome-hero__quote', 'aria-hidden': 'true' }, '“'),
+    el('span', { class: 'welcome__spark welcome__spark--1', 'aria-hidden': 'true' }, '✦'),
+    el('span', { class: 'welcome__spark welcome__spark--2', 'aria-hidden': 'true' }, '✧'),
+    el('span', { class: 'welcome__spark welcome__spark--3', 'aria-hidden': 'true' }, '✦'),
+    el('span', { class: 'welcome__spark welcome__spark--4', 'aria-hidden': 'true' }, '·'),
+    el('span', { class: 'welcome__spark welcome__spark--5', 'aria-hidden': 'true' }, '✧'),
+    el('div', { class: 'welcome-hero__inner' },
+      el('header', { class: 'welcome__head' },
+        el('p', { class: 'welcome__eyebrow' },
+          el('span', { class: 'welcome__eyebrow-star', 'aria-hidden': 'true' }, '✦'),
+          el('span', null, 'THE RESCUE · ПОРОГ СУМЕРЕЧНОГО МИРА')),
+        el('h1', { class: 'welcome__title', id: 'welcome-title', tabindex: '-1' }, 'Добро пожаловать'),
+        el('div', { class: 'welcome__ornament', 'aria-hidden': 'true' },
+          el('span', { class: 'welcome__ornament-line' }),
+          icon('spark'),
+          el('span', { class: 'welcome__ornament-line' })),
+      ),
+      speech,
+      el('footer', { class: 'welcome__footer' },
+        el('p', { class: 'welcome__signature' }, '— хранители летописи The Rescue'),
+        el('div', { class: 'welcome__actions' },
+          el('a', {
+            class: 'btn btn-welcome',
+            id: 'welcome-cta',
+            href: '#/',
+            'aria-label': 'Открыть локации — войти в мир The Rescue',
+          }, icon('pin'), el('span', null, 'Открыть локации')),
+          el('a', { class: 'welcome__secondary', id: 'welcome-members-link', href: '#/members/' },
+            el('span', null, 'К участникам'),
+            el('span', { class: 'welcome__secondary-arrow', 'aria-hidden': 'true' }, '→')),
+        ),
+      ),
+    ),
+  ));
+}
+
+function openWelcome() {
+  if (!state.user) return;
+  if (state.profile.active) closeProfileView();
+  if (state.directory.active) closeDirectoryView();
+  stopPolling();
+  state.selectedId = null;
+  state.reply.activePostId = null;
+  state.ui.renderedFeedLocation = null;
+  if (dom.feed) clear(dom.feed);
+  if (state.ui.catalogOpen) closeCatalog();
+  state.welcome = createWelcomeState({ active: true });
+  if (state.locations.loading || state.locations.loaded) renderCatalog();
+  syncMainState();
+  renderWelcome();
+  document.title = 'Добро пожаловать — The Rescue';
+  window.scrollTo(0, 0);
+}
+
+function closeWelcomeView() {
+  state.welcome = createWelcomeState();
+  if (dom.welcomeView) {
+    clear(dom.welcomeView);
+    dom.welcomeView.hidden = true;
+  }
 }
 
 function formatMemberDate(value) {

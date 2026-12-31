@@ -302,6 +302,8 @@ export function parseHashRoute(hash) {
   // Deep-link alias used by the Android shell: #/vk/<legacy_topic_id>.
   const vkMatch = raw.match(/^\/?vk\/(\d+)\/?$/);
   if (vkMatch) return { view: 'location', locationId: vkMatch[1], legacyTopicId: vkMatch[1] };
+  // Brand greeting page (#/welcome or #/welcome/).
+  if (/^\/?welcome\/?$/.test(raw)) return { view: 'welcome' };
   // Public member directory (#/members or #/members/).
   if (/^\/?members\/?$/.test(raw)) return { view: 'members' };
   const profileMatch = raw.match(/^\/?profile\/([^/?#]+)\/?$/);
