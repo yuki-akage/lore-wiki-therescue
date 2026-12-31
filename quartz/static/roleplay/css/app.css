@@ -5338,3 +5338,535 @@ button.user-chip:focus-visible {
     margin-bottom: 10px;
   }
 }
+
+/* ==========================================================================
+   Welcome page (#/welcome): the threshold of the Twilight World
+   ========================================================================== */
+
+.welcome-view {
+  max-width: 960px;
+}
+
+.welcome-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 54px 62px 50px;
+  border: 1px solid rgba(222, 184, 117, 0.5);
+  border-radius: 30px;
+  color: #f7e9d2;
+  background-color: #4a0d19;
+  background-image:
+    radial-gradient(110% 120% at 100% 0%, rgba(224, 163, 92, 0.2), transparent 54%),
+    radial-gradient(95% 110% at 0% 100%, rgba(134, 34, 53, 0.44), transparent 62%),
+    linear-gradient(140deg, #3b0a16 0%, #561222 48%, #350912 100%);
+  box-shadow:
+    0 28px 64px rgba(52, 14, 22, 0.26),
+    0 4px 12px rgba(52, 14, 22, 0.14),
+    inset 0 1px 0 rgba(255, 235, 200, 0.16);
+}
+
+.welcome-hero::before {
+  content: '';
+  position: absolute;
+  inset: 11px;
+  z-index: 1;
+  border: 1px solid rgba(240, 207, 153, 0.24);
+  border-radius: 21px;
+  pointer-events: none;
+}
+
+.welcome-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(70% 55% at 18% 16%, rgba(255, 217, 157, 0.08), transparent 64%);
+}
+
+.welcome-hero__rose {
+  position: absolute;
+  right: -84px;
+  bottom: -134px;
+  z-index: 0;
+  width: 420px;
+  height: 420px;
+  opacity: 0.11;
+  transform: rotate(11deg);
+  pointer-events: none;
+}
+
+.welcome-hero__quote {
+  position: absolute;
+  top: 38px;
+  right: 58px;
+  z-index: 0;
+  color: rgba(244, 215, 152, 0.14);
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 124px;
+  line-height: 1;
+  pointer-events: none;
+  user-select: none;
+}
+
+.welcome-hero__inner {
+  position: relative;
+  z-index: 2;
+  max-width: 810px;
+}
+
+.welcome__head {
+  margin-bottom: 4px;
+}
+
+.welcome__eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  color: #f2d49b;
+  font-family: var(--font-body);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: 0.19em;
+  text-transform: uppercase;
+}
+
+.welcome__eyebrow-star {
+  color: #ffdda0;
+  font-size: 12px;
+  line-height: 1;
+  text-shadow: 0 0 12px rgba(255, 214, 150, 0.55);
+}
+
+.welcome__title {
+  margin: 0;
+  color: #fff6e3;
+  font-family: var(--font-display);
+  font-size: clamp(46px, 6.7vw, 76px);
+  font-weight: 600;
+  line-height: 1.02;
+  letter-spacing: 0.014em;
+  text-wrap: balance;
+  overflow-wrap: break-word;
+  text-shadow: 0 3px 18px rgba(18, 3, 8, 0.34), 0 0 34px rgba(240, 188, 110, 0.1);
+}
+
+.welcome__title:focus {
+  outline: none;
+}
+
+.welcome__ornament {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  max-width: 372px;
+  margin: 21px 0 24px;
+  color: #e9bf7c;
+}
+
+.welcome__ornament-line {
+  flex: 1 1 auto;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(233, 191, 124, 0.08), rgba(233, 191, 124, 0.72));
+}
+
+.welcome__ornament-line:last-child {
+  transform: scaleX(-1);
+}
+
+.welcome__ornament .icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  stroke-width: 1.5;
+  filter: drop-shadow(0 0 8px rgba(255, 211, 145, 0.38));
+}
+
+.welcome__speech {
+  max-width: 68ch;
+}
+
+.welcome__paragraph {
+  margin: 0 0 16px;
+  color: #f8ead4;
+  font-family: var(--font-body);
+  font-size: 17.5px;
+  font-weight: 400;
+  line-height: 1.72;
+  letter-spacing: 0.006em;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.welcome__paragraph:last-child {
+  margin-bottom: 0;
+}
+
+.welcome__paragraph--first::first-letter {
+  float: left;
+  margin: 7px 11px 0 0;
+  color: #f5cf8e;
+  font-family: var(--font-display);
+  font-size: 3.65em;
+  font-weight: 600;
+  line-height: 0.76;
+  text-shadow: 0 2px 12px rgba(20, 4, 8, 0.32);
+}
+
+.welcome__footer {
+  margin-top: 18px;
+}
+
+.welcome__signature {
+  margin: 0 0 22px;
+  color: #f0d09a;
+  font-family: var(--font-body);
+  font-size: 15px;
+  font-style: italic;
+  font-weight: 600;
+  line-height: 1.5;
+  letter-spacing: 0.018em;
+  text-align: right;
+}
+
+.welcome__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 24px;
+}
+
+.btn-welcome {
+  min-height: 50px;
+  padding: 13px 26px;
+  border: 1px solid rgba(255, 236, 190, 0.7);
+  border-radius: 999px;
+  color: #3d0c17;
+  font-family: var(--font-body);
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.025em;
+  text-decoration: none;
+  background: linear-gradient(135deg, #ffe7b0 0%, #efc679 46%, #d6a055 100%);
+  box-shadow:
+    0 12px 26px rgba(15, 4, 8, 0.34),
+    inset 0 1px 0 rgba(255, 250, 225, 0.75);
+  transition: transform 0.18s var(--ease), box-shadow 0.2s ease, filter 0.2s ease;
+}
+
+.btn-welcome:hover {
+  color: #3d0c17;
+  filter: brightness(1.045);
+  transform: translateY(-2px);
+  box-shadow:
+    0 17px 32px rgba(15, 4, 8, 0.4),
+    0 0 26px rgba(243, 206, 142, 0.22),
+    inset 0 1px 0 rgba(255, 250, 225, 0.82);
+}
+
+.btn-welcome:active {
+  transform: translateY(0);
+}
+
+.btn-welcome:focus-visible {
+  outline: 2px solid #fff2ce;
+  outline-offset: 3px;
+}
+
+.btn-welcome .icon {
+  width: 18px;
+  height: 18px;
+  color: #5a1a17;
+  stroke-width: 1.9;
+}
+
+.welcome__secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 6px 4px;
+  border-bottom: 1px solid rgba(242, 214, 163, 0.36);
+  color: #f2d6a3;
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.015em;
+  text-decoration: none;
+  transition: color 0.18s ease, border-color 0.18s ease;
+}
+
+.welcome__secondary:hover {
+  color: #fff2d4;
+  border-bottom-color: #f3d39c;
+}
+
+.welcome__secondary:focus-visible {
+  outline: 2px solid #f3d39c;
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+.welcome__secondary-arrow {
+  display: inline-block;
+  transition: transform 0.18s var(--ease);
+}
+
+.welcome__secondary:hover .welcome__secondary-arrow {
+  transform: translateX(3px);
+}
+
+.welcome__spark {
+  position: absolute;
+  z-index: 1;
+  color: #f8dca3;
+  font-family: Georgia, 'Times New Roman', serif;
+  line-height: 1;
+  pointer-events: none;
+  user-select: none;
+  text-shadow: 0 0 10px rgba(255, 214, 150, 0.55);
+  animation: welcomeTwinkle 4.4s ease-in-out infinite alternate;
+}
+
+.welcome__spark--1 {
+  top: 46px;
+  left: 53%;
+  font-size: 15px;
+  animation-delay: -1.2s;
+}
+
+.welcome__spark--2 {
+  top: 23%;
+  right: 8%;
+  font-size: 12px;
+  animation-delay: -2.6s;
+}
+
+.welcome__spark--3 {
+  top: 61%;
+  right: 7%;
+  font-size: 11px;
+  animation-delay: -0.5s;
+}
+
+.welcome__spark--4 {
+  top: 38%;
+  right: 21%;
+  font-size: 25px;
+  animation-delay: -3.1s;
+}
+
+.welcome__spark--5 {
+  bottom: 15%;
+  left: 5%;
+  font-size: 11px;
+  animation-delay: -1.9s;
+}
+
+@keyframes welcomeTwinkle {
+  from {
+    opacity: 0.28;
+    transform: scale(0.82) rotate(-6deg);
+  }
+  to {
+    opacity: 0.92;
+    transform: scale(1.08) rotate(10deg);
+  }
+}
+
+@media (max-width: 980px) {
+  .welcome-view {
+    max-width: 760px;
+  }
+
+  .welcome-hero {
+    padding: 46px 46px 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .welcome-view {
+    max-width: none;
+  }
+
+  .welcome-hero {
+    padding: 31px 23px 28px;
+    border-radius: 24px;
+  }
+
+  .welcome-hero::before {
+    inset: 7px;
+    border-radius: 17px;
+  }
+
+  .welcome-hero__rose {
+    right: -98px;
+    bottom: -116px;
+    width: 270px;
+    height: 270px;
+  }
+
+  .welcome-hero__quote {
+    top: 22px;
+    right: 24px;
+    font-size: 92px;
+  }
+
+  .welcome__eyebrow {
+    gap: 6px;
+    margin-bottom: 11px;
+    font-size: 9.8px;
+    line-height: 1.55;
+    letter-spacing: 0.15em;
+  }
+
+  .welcome__eyebrow-star {
+    font-size: 10px;
+  }
+
+  .welcome__title {
+    font-size: clamp(34px, 10vw, 50px);
+    line-height: 1.05;
+  }
+
+  .welcome__ornament {
+    gap: 9px;
+    margin: 16px 0 18px;
+  }
+
+  .welcome__ornament .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .welcome__paragraph {
+    margin-bottom: 14px;
+    font-size: 16.25px;
+    line-height: 1.68;
+  }
+
+  .welcome__paragraph--first::first-letter {
+    margin: 5px 8px 0 0;
+    font-size: 3.2em;
+  }
+
+  .welcome__footer {
+    margin-top: 15px;
+  }
+
+  .welcome__signature {
+    margin-bottom: 19px;
+    font-size: 14px;
+    text-align: left;
+  }
+
+  .welcome__actions {
+    gap: 8px 20px;
+  }
+
+  .btn-welcome {
+    min-height: 48px;
+    padding: 12px 22px;
+    font-size: 15px;
+  }
+
+  .welcome__spark--4 {
+    display: none;
+  }
+
+  .welcome__spark--2 {
+    top: 30px;
+    right: 15%;
+  }
+
+  .welcome__spark--3 {
+    top: auto;
+    bottom: 28%;
+    right: 5%;
+  }
+
+  .welcome__spark--5 {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome__spark {
+    animation: none;
+    opacity: 0.72;
+  }
+
+  .btn-welcome,
+  .welcome__secondary,
+  .welcome__secondary-arrow {
+    transition: none;
+  }
+}
+
+/* Keep the whole flower + wordmark clear of the account controls on 320px
+   screens so the brand remains a legible, comfortably tappable welcome link. */
+@media (max-width: 640px) {
+  .brand {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 360px) {
+  .topbar__inner {
+    gap: 4px;
+    padding: 0 9px;
+  }
+
+  .topbar__left {
+    gap: 0;
+  }
+
+  .topbar__right {
+    gap: 2px;
+  }
+
+  .topbar__menu {
+    width: 40px;
+    height: 42px;
+  }
+
+  .brand {
+    gap: 5px;
+    min-height: 44px;
+    padding: 4px 0;
+  }
+
+  .brand__mark {
+    width: 30px;
+    height: 30px;
+  }
+
+  .brand__name {
+    font-size: 16.5px;
+    letter-spacing: 0.065em;
+  }
+
+  .brand__sub {
+    font-size: 7.4px;
+    letter-spacing: 0.105em;
+  }
+
+  .user-chip .avatar--sm {
+    width: 30px;
+    height: 30px;
+    font-size: 13px;
+  }
+
+  .topbar__logout {
+    min-height: 44px;
+    gap: 3px;
+    padding: 8px 3px;
+    font-size: 12.5px;
+  }
+}
