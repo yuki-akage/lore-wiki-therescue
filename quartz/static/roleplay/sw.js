@@ -6,7 +6,9 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-const CACHE = 'the-rescue-shell-v4';
+// v5 purges the mixed v4 shell left by a concurrent atlas deploy (new app.js
+// with an older index.html/app.css). Keep this version in sync with tests.
+const CACHE = 'the-rescue-shell-v5';
 
 const SHELL = [
   './index.html',
