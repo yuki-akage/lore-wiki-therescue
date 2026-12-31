@@ -227,6 +227,12 @@
             <small class="catalog__atlas-tag">интерактивная</small>
           </a>
 
+          <a class="btn btn-block catalog__members" id="open-members-btn" href="#/members/" title="Каталог зарегистрированных участников сообщества">
+            <svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>
+            <span>Участники</span>
+            <small class="catalog__members-tag">сообщество</small>
+          </a>
+
           <button type="button" class="btn btn-outline btn-block catalog__new" id="new-location-btn">
             <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
             <span>Новая локация</span>
@@ -275,6 +281,7 @@
       <main id="main-content" class="main" tabindex="-1">
         <div id="location-view" class="view" hidden></div>
         <div id="profile-view" class="view profile-view" hidden></div>
+        <section id="members-view" class="view members-view" hidden aria-label="Участники сообщества"></section>
 
         <div id="main-loading" class="main-state" role="status" aria-live="polite">
           <div class="main-state__ornament"><span class="spinner spinner--oxblood" aria-hidden="true"></span></div>
