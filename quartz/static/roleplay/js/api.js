@@ -9,6 +9,37 @@ import { ApiError, AuthError } from './errors.js';
 import { normalizeLocations, normalizePost, normalizePosts } from './model.js';
 
 const MAX_ROWS = 1000;
+const NOTIFICATION_COLUMNS = 'id,recipient_id,actor_id,kind,read_at,created_at,post_id,target_post_id,actor_name,actor_username,location_id,location_title,location_region,reply_body,reply_created_at,target_body';
+
+function normalizeNotificationRow(row = {}) {
+  const optionalId = (value) => (value === null || value === undefined || value === '' ? null : String(value));
+  const text = (value, fallback = '') => String(value ?? fallback).replace(/\s+/g, ' ').trim();
+  return {
+    id: String(row.id ?? ''),
+    recipientId: String(row.recipient_id ?? ''),
+    actorId: String(row.actor_id ?? ''),
+    actorName: text(row.actor_name) || 'Участник',
+    actorUsername: String(row.actor_username || ''),
+    kind: String(row.kind || 'reply'),
+    readAt: row.read_at || null,
+    createdAt: row.created_at || null,
+    postId: optionalId(row.post_id),
+    targetPostId: optionalId(row.target_post_id),
+    locationId: optionalId(row.location_id),
+    locationTitle: text(row.location_title) || 'Локация',
+    locationRegion: text(row.location_region),
+    replyBody: text(row.reply_body),
+    replyCreatedAt: row.reply_created_at || null,
+    targetBody: row.target_body === null || row.target_body === undefined ? null : text(row.target_body),
+  };
+}
+
+function normalizeNotificationCount(value) {
+  const scalar = Array.isArray(value) ? value[0] : value;
+  if (scalar === null || scalar === undefined || scalar === '') return 0;
+  const n = Number(scalar);
+  return Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;
+}
 
 function isAbort(error) {
   return error && (error.name === 'TimeoutError' || error.name === 'AbortError');
@@ -117,6 +148,31 @@ export class RescueApi {
       createdAt: row.created_at || null,
       characterCount: Math.max(0, Number(row.character_count) || 0),
     }));
+  }
+
+  /** RLS-scoped reply notifications for the signed-in member only. */
+  async listMyNotifications() {
+    const data = await this._request(`/rest/v1/my_notifications?select=${NOTIFICATION_COLUMNS}&order=created_at.desc,id.desc&limit=200`);
+    if (!Array.isArray(data)) throw new ApiError('unexpected notifications payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    return data.map(normalizeNotificationRow);
+  }
+
+  /** Marks one owned notification as read; returns the integer updated-row count. */
+  async markNotificationRead(id) {
+    const data = await this._request('/rest/v1/rpc/mark_notification_read', {
+      method: 'POST',
+      body: { p_notification_id: String(id ?? '') },
+    });
+    return normalizeNotificationCount(data);
+  }
+
+  /** Marks every unread notification of the signed-in member as read. */
+  async markAllNotificationsRead() {
+    const data = await this._request('/rest/v1/rpc/mark_all_notifications_read', {
+      method: 'POST',
+      body: {},
+    });
+    return normalizeNotificationCount(data);
   }
 
   /** Published character cards, already ordered for a member's gallery. */

@@ -34,6 +34,12 @@ export function normalizeLocation(row) {
   const legacy = legacyTopicId !== null || rawSource === 'vk' || /(^|[_\-\s])(vk|legacy|archive|import|migrat)/i.test(rawSource);
   const source = rawSource || (legacy ? 'vk' : 'app');
   const id = asText(row.id);
+  // Cover art for migrated VK locations is bundled with the static shell and
+  // addressed by the original discussion topic id. Explicit cover_url wins,
+  // which leaves room for community-uploaded covers later.
+  const explicitCover = singleLine(row.cover_url ?? row.coverUrl ?? '');
+  const numericLegacyTopic = legacyTopicId !== null && /^\d+$/.test(asText(legacyTopicId)) ? asText(legacyTopicId) : '';
+  const coverUrl = explicitCover || (numericLegacyTopic ? `assets/location-covers/${numericLegacyTopic}.webp` : null);
   return {
     id,
     title: singleLine(row.title ?? row.name) || 'Без названия',
@@ -43,6 +49,7 @@ export function normalizeLocation(row) {
     sourceLabel: locationSourceLabel(source, legacy),
     legacy,
     legacyTopicId,
+    coverUrl,
     slug: row.slug ?? null,
     createdBy: row.created_by ?? row.createdBy ?? null,
     isLocked: Boolean(row.is_locked ?? row.isLocked ?? false),
@@ -304,6 +311,8 @@ export function parseHashRoute(hash) {
   if (vkMatch) return { view: 'location', locationId: vkMatch[1], legacyTopicId: vkMatch[1] };
   // Brand greeting page (#/welcome or #/welcome/).
   if (/^\/?welcome\/?$/.test(raw)) return { view: 'welcome' };
+  // Explicit "open the world" route used by the welcome CTA and home buttons.
+  if (/^\/?locations\/?$/.test(raw)) return { view: 'locations' };
   // Public member directory (#/members or #/members/).
   if (/^\/?members\/?$/.test(raw)) return { view: 'members' };
   const profileMatch = raw.match(/^\/?profile\/([^/?#]+)\/?$/);

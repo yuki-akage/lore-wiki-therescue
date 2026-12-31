@@ -20,6 +20,7 @@ import {
 import { el, clear, icon, setBusy, prefersReducedMotion } from './dom.js';
 
 const POLL_MS = APP_CONFIG.pollingIntervalMs;
+const NOTIFICATIONS_POLL_MS = 12000;
 const LIMITS = APP_CONFIG.limits;
 const REPLY_MAX_RECIPIENTS = 12;
 const $ = (id) => document.getElementById(id);
@@ -56,6 +57,9 @@ const state = {
   directory: createDirectoryState(),
   // Brand greeting page (#/welcome): a quiet threshold before the world.
   welcome: createWelcomeState(),
+  notifications: createNotificationsState(),
+  pendingPostJump: null,
+  pendingNotificationsScroll: false,
   profileDialog: { open: false, sending: false },
   characterDialog: {
     open: false, mode: 'create', id: null, existingAvatar: '', avatarData: null,
@@ -72,6 +76,12 @@ const state = {
 
 const dom = {};
 let pollTimer = null;
+let notificationsTimer = null;
+// Optimistic read receipts outlive the RPC until a fresh server list confirms
+// them; this prevents an older in-flight poll from flashing already-read rows
+// back to unread while the POST is settling.
+const optimisticNotificationReads = new Map();
+let optimisticAllNotificationsReadAt = null;
 let deferredInstallPrompt = null;
 let catalogMq = null;
 let toastTimer = null;
@@ -149,6 +159,17 @@ function createDirectoryState(overrides = {}) {
 
 function createWelcomeState(overrides = {}) {
   return { active: false, ...overrides };
+}
+
+function createNotificationsState(overrides = {}) {
+  return {
+    items: [],
+    loaded: false,
+    loading: false,
+    error: null,
+    requestSeq: 0,
+    ...overrides,
+  };
 }
 
 /* ========================================================================== */
@@ -238,6 +259,7 @@ function cacheStaticDom() {
     userName: $('user-name'),
     userAvatar: $('user-avatar'),
     userChip: $('user-chip'),
+    notifBadge: $('notif-badge'),
     logoutBtn: $('logout-btn'),
     createDialog: $('create-dialog'),
     createForm: $('create-form'),
@@ -356,6 +378,9 @@ function bindStaticEvents() {
   dom.userChip.addEventListener('click', onUserChipClick);
   dom.profileView.addEventListener('click', onProfileClick);
   dom.membersView.addEventListener('click', onMembersClick);
+  dom.welcomeView?.addEventListener('click', (event) => {
+    if (event.target.closest('#welcome-notifications')) state.pendingNotificationsScroll = true;
+  });
   dom.profileForm.addEventListener('submit', onProfileSubmit);
   dom.profileForm.addEventListener('input', onProfileFormInput);
   dom.profileDialogClose.addEventListener('click', closeProfileDialog);
@@ -851,6 +876,21 @@ function startPolling() {
   pollTimer = window.setInterval(pollTick, POLL_MS);
 }
 
+function stopNotificationsPolling() {
+  if (notificationsTimer !== null) {
+    window.clearInterval(notificationsTimer);
+    notificationsTimer = null;
+  }
+}
+
+function startNotificationsPolling() {
+  stopNotificationsPolling();
+  notificationsTimer = window.setInterval(() => {
+    if (!state.user || document.visibilityState !== 'visible' || state.notifications.loading) return;
+    void loadNotifications();
+  }, NOTIFICATIONS_POLL_MS);
+}
+
 function pollTick() {
   if (!state.user || document.visibilityState !== 'visible') return;
   const id = state.selectedId;
@@ -861,7 +901,9 @@ function pollTick() {
 }
 
 function onVisibilityChange() {
-  if (document.visibilityState !== 'visible' || !state.user || !state.selectedId) return;
+  if (document.visibilityState !== 'visible' || !state.user) return;
+  if (!state.notifications.loading) void loadNotifications();
+  if (!state.selectedId) return;
   const feed = state.feeds.get(state.selectedId);
   if (!feed || feed.inFlight) return;
   if (!feed.lastUpdatedAt || Date.now() - feed.lastUpdatedAt >= POLL_MS - 250) {
@@ -878,6 +920,9 @@ function onGlobalKeydown(event) {
 function resetWorkspace({ clearDrafts = false } = {}) {
   state.epoch += 1;
   stopPolling();
+  stopNotificationsPolling();
+  optimisticNotificationReads.clear();
+  optimisticAllNotificationsReadAt = null;
   state.user = null;
   state.selectedId = null;
   state.locations = { items: [], loaded: false, loading: false, error: null, search: '' };
@@ -887,6 +932,9 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   state.profile = createProfileState();
   state.directory = createDirectoryState();
   state.welcome = createWelcomeState();
+  state.notifications = createNotificationsState();
+  state.pendingPostJump = null;
+  state.pendingNotificationsScroll = false;
   state.myProfile = null;
   state.myProfileSeq = 0;
   state.profileDialog = { open: false, sending: false };
@@ -991,12 +1039,18 @@ function enterApp(user) {
   // A deep link to a public profile must not leave the feed polling in the
   // background: the profile route owns the main column until the user leaves.
   const route = parseHashRoute(location.hash);
-  if (route.view === 'profile') openProfile(route.handle);
+  if (route.view === 'home') {
+    // Cold entry / password login without a deep link always greets the member.
+    replaceHashSilently('#/welcome');
+    openWelcome();
+  } else if (route.view === 'profile') openProfile(route.handle);
   else if (route.view === 'members') openMembersDirectory();
   else if (route.view === 'welcome') openWelcome();
   else startPolling();
   loadInitialLocations();
   loadMyProfile();
+  void loadNotifications();
+  startNotificationsPolling();
 }
 
 async function onLogoutClick() {
@@ -1041,10 +1095,10 @@ function chooseDefaultLocation() {
 }
 
 function goHome() {
-  if (location.hash === '#/' || location.hash === '' || location.hash === '#') {
-    handleRouteChange();
+  if (location.hash === '#/welcome') {
+    if (!state.welcome.active) handleRouteChange();
   } else {
-    location.hash = '#/';
+    location.hash = '#/welcome';
   }
 }
 
@@ -1089,6 +1143,11 @@ async function loadInitialLocations() {
 
 function routeAfterInitialLoad() {
   const route = parseHashRoute(location.hash);
+  if (route.view === 'home') {
+    replaceHashSilently('#/welcome');
+    if (!state.welcome.active) openWelcome();
+    return;
+  }
   if (route.view === 'profile') {
     if (!state.profile.active || state.profile.handle !== route.handle) openProfile(route.handle);
     return;
@@ -1132,6 +1191,11 @@ function routeAfterInitialLoad() {
 function handleRouteChange() {
   if (!state.user) return;
   const route = parseHashRoute(location.hash);
+  if (route.view === 'home') {
+    if (location.hash !== '#/welcome') replaceHashSilently('#/welcome');
+    if (!state.welcome.active) openWelcome();
+    return;
+  }
   if (route.view === 'profile') {
     if (!state.profile.active || state.profile.handle !== route.handle) openProfile(route.handle);
     return;
@@ -1342,6 +1406,13 @@ function buildLocationItem(loc) {
   if (loc.postsCount !== null && loc.postsCount !== undefined) {
     tags.appendChild(el('span', { class: 'tag tag--count' }, postsLabel(loc.postsCount)));
   }
+  // A small editorial thumbnail replaces the generic folder icon for migrated
+  // locations that have preserved VK cover art. Lazy loading keeps the long
+  // regional catalog light; the fallback icon remains for new text-only places.
+  const leadingVisual = loc.coverUrl
+    ? el('span', { class: 'location-item__cover', 'aria-hidden': 'true' },
+        el('img', { src: loc.coverUrl, alt: '', width: '68', height: '68', loading: 'lazy', decoding: 'async' }))
+    : el('span', { class: 'location-item__icon', 'aria-hidden': 'true' }, icon(loc.legacy ? 'archive' : 'pin'));
   const button = el('button', {
     type: 'button',
     class: `location-item${active ? ' is-active' : ''}`,
@@ -1350,7 +1421,7 @@ function buildLocationItem(loc) {
     'data-legacy': loc.legacy ? 'true' : 'false',
     'aria-current': active ? 'true' : null,
   },
-    el('span', { class: 'location-item__icon', 'aria-hidden': 'true' }, icon(loc.legacy ? 'archive' : 'pin')),
+    leadingVisual,
     el('span', { class: 'location-item__body' },
       el('span', { class: 'location-item__title' }, loc.title),
       el('span', { class: 'location-item__meta' },
@@ -1391,6 +1462,7 @@ function selectLocation(id) {
 function activateLocation(id, { fromRoute = true } = {}) {
   const loc = getLocation(id);
   if (!loc) return;
+  if (state.pendingPostJump && state.pendingPostJump.locationId !== String(id)) state.pendingPostJump = null;
   if (state.profile.active) closeProfileView();
   if (state.directory.active) closeDirectoryView();
   if (state.welcome.active) closeWelcomeView();
@@ -1493,7 +1565,12 @@ function buildLocationView() {
   dom.locRegion = el('p', { class: 'location-region', id: 'loc-region' }, icon('pin'), dom.locRegionText);
   dom.locDesc = el('p', { class: 'location-desc', id: 'loc-desc' });
   dom.locPostsCount = el('span', { id: 'loc-posts-count' }, postsLabel(0));
+  dom.locCover = el('img', {
+    class: 'location-hero__cover', id: 'loc-cover', src: '', alt: '', 'aria-hidden': 'true',
+    decoding: 'async', width: '800', height: '500', hidden: true,
+  });
   dom.locHero = el('section', { class: 'location-hero', id: 'location-hero', 'aria-labelledby': 'loc-title' },
+    dom.locCover,
     el('img', { class: 'location-hero__watermark', src: 'assets/brand/rose-symbol.svg', alt: '', 'aria-hidden': 'true', width: 240, height: 240 }),
     el('div', { class: 'location-hero__content' },
       dom.locBadges,
@@ -1576,6 +1653,16 @@ function buildLocationView() {
 
 function syncLocationView(loc) {
   dom.locHero.dataset.source = loc.source;
+  const hasCover = Boolean(loc.coverUrl);
+  dom.locHero.dataset.hasCover = hasCover ? 'true' : 'false';
+  if (hasCover) {
+    dom.locCover.hidden = false;
+    dom.locCover.src = loc.coverUrl;
+    dom.locCover.alt = '';
+  } else {
+    dom.locCover.hidden = true;
+    dom.locCover.removeAttribute('src');
+  }
   clear(dom.locBadges);
   if (loc.legacy) {
     dom.locBadges.appendChild(el('span', { class: 'badge badge--archive', title: `Источник: ${loc.source}` }, icon('archive'), loc.sourceLabel));
@@ -1971,6 +2058,7 @@ function renderFeed() {
   renderFeedErrorBanner();
   updateLocationStats(locationId);
   updateFeedRefreshButton();
+  resolvePendingPostJump({ afterLoad: Boolean(feed.loaded) });
 }
 
 function findRenderedPost(id) {
@@ -2038,6 +2126,7 @@ function renderFeedPreserving({ addedIds = [] } = {}) {
   renderFeedErrorBanner();
   updateLocationStats(locationId);
   updateFeedRefreshButton();
+  resolvePendingPostJump({ afterLoad: Boolean(feed.loaded) });
 }
 
 function buildThreadCard(thread, feed, addedSet) {
@@ -2518,12 +2607,16 @@ function jumpToPost(targetId) {
   if (!targetId) return;
   const node = findRenderedPost(targetId);
   if (!node) return;
-  if (highlightedNode && highlightedNode !== node) highlightedNode.classList.remove('is-highlighted');
+  if (highlightedNode && highlightedNode !== node) {
+    highlightedNode.classList.remove('is-highlighted');
+    highlightedNode.classList.remove('is-jumped');
+  }
   if (highlightTimer !== null) window.clearTimeout(highlightTimer);
-  node.classList.remove('is-highlighted');
+  node.classList.remove('is-highlighted', 'is-jumped');
   // Force a reflow so the highlight animation can restart on repeated clicks.
   void node.offsetWidth;
   node.classList.add('is-highlighted');
+  node.classList.add('is-jumped');
   highlightedNode = node;
   highlightTimer = window.setTimeout(() => {
     node.classList.remove('is-highlighted');
@@ -2532,6 +2625,23 @@ function jumpToPost(targetId) {
   }, 2050);
   node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
   try { node.focus({ preventScroll: true }); } catch { /* ignore */ }
+}
+
+function resolvePendingPostJump({ afterLoad = false } = {}) {
+  const pending = state.pendingPostJump;
+  if (!pending || state.welcome.active || state.selectedId !== pending.locationId) return false;
+  const node = findRenderedPost(pending.postId);
+  if (node) {
+    state.pendingPostJump = null;
+    jumpToPost(pending.postId);
+    return true;
+  }
+  const feed = state.feeds.get(pending.locationId);
+  if (afterLoad && feed && feed.loaded) {
+    state.pendingPostJump = null;
+    showToast('Ответ пока не загрузился. Возможно, он был удалён или ещё не доехал до ленты.', { error: true, duration: 4500 });
+  }
+  return false;
 }
 
 /* ========================================================================== */
@@ -2669,13 +2779,273 @@ async function onCreateSubmit(event) {
 /* Public profile: routing, own-card sync and read-only gallery               */
 /* ========================================================================== */
 
+/* ========================================================================== */
+/* Reply notifications: private, non-blocking, owner-only                      */
+/* ========================================================================== */
+
+function unreadNotificationsCount() {
+  const items = Array.isArray(state.notifications?.items) ? state.notifications.items : [];
+  return items.reduce((count, item) => count + (item && !item.readAt ? 1 : 0), 0);
+}
+
+function ownProfileHash() {
+  if (!state.user) return '#/welcome';
+  const handle = state.myProfile?.username || state.user.id;
+  return `#/profile/${encodeURIComponent(handle)}`;
+}
+
+function formatNotificationTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  try {
+    return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(date);
+  } catch {
+    return '';
+  }
+}
+
+function updateNotificationsBadge() {
+  const count = unreadNotificationsCount();
+  const badge = dom.notifBadge;
+  if (badge) {
+    badge.hidden = count <= 0;
+    badge.textContent = count > 99 ? '99+' : (count > 0 ? formatInt(count) : '');
+    badge.dataset.count = String(count);
+    if (count > 0) badge.setAttribute('aria-label', `Оповещения: ${count} непрочитанных`);
+    else badge.removeAttribute('aria-label');
+  }
+  updateUserChip();
+}
+
+function syncWelcomeNotificationsNotice() {
+  if (!dom.welcomeView || !state.user || !state.welcome.active) return;
+  const footer = dom.welcomeView.querySelector('.welcome__footer');
+  if (!footer) return;
+  let notice = dom.welcomeView.querySelector('#welcome-notifications');
+  const count = unreadNotificationsCount();
+  if (count <= 0) {
+    if (notice) notice.remove();
+    return;
+  }
+  if (!notice) {
+    notice = el('a', { class: 'welcome__notifications', id: 'welcome-notifications', href: ownProfileHash() });
+    footer.appendChild(notice);
+  }
+  notice.href = ownProfileHash();
+  const word = pluralRu(count, ['новый ответ', 'новых ответа', 'новых ответов']);
+  notice.textContent = `У вас ${formatInt(count)} ${word} → К оповещениям`;
+}
+
+function buildNotificationItem(item) {
+  const unread = !item.readAt;
+  const actorName = item.actorName || 'Участник';
+  const locationTitle = item.locationTitle || 'Локация';
+  const place = item.locationRegion ? `${locationTitle} · ${item.locationRegion}` : locationTitle;
+  const time = formatNotificationTime(item.createdAt || item.replyCreatedAt);
+  const locationHref = `#/location/${encodeURIComponent(item.locationId || '')}`;
+  return el('li', {
+    class: `notif-item${unread ? ' is-unread' : ''}`,
+    'data-notification-id': item.id,
+    'data-read': unread ? 'false' : 'true',
+  },
+    el('a', {
+      class: 'notif-card',
+      href: locationHref,
+      'data-action': 'notification-open',
+      'data-notification-id': item.id,
+      'aria-label': `Открыть ответ от ${actorName} в локации ${locationTitle}`,
+    },
+      el('span', {
+        class: 'avatar avatar--notification',
+        'data-tone': String(toneFor(item.actorId || actorName)),
+        'aria-hidden': 'true',
+      }, initialOf(actorName)),
+      el('span', { class: 'notif-card__body' },
+        el('span', { class: 'notif-card__top' },
+          el('span', { class: 'notif-card__event' },
+            el('strong', { class: 'notif-card__actor' }, actorName),
+            ' ответил(а) на ваш пост'),
+          el('time', { class: 'notif-card__time', datetime: item.createdAt || undefined }, time),
+        ),
+        el('span', { class: 'notif-card__place' }, icon('pin'), el('span', null, place)),
+        el('blockquote', { class: 'notif-card__quote' }, item.replyBody || '…'),
+        item.targetBody ? el('span', { class: 'notif-card__context' },
+          el('span', { class: 'notif-card__context-label' }, 'На ваш пост: '), item.targetBody) : null,
+        el('span', { class: 'notif-card__foot' },
+          el('span', { class: 'notif-card__unread-dot', 'aria-hidden': 'true' }),
+          el('span', { class: 'notif-card__open' }, 'Открыть ответ →')),
+      ),
+    ),
+  );
+}
+
+function buildNotificationsPanel() {
+  const n = state.notifications;
+  const items = Array.isArray(n.items) ? n.items : [];
+  const unread = unreadNotificationsCount();
+  const section = el('section', {
+    class: 'notif-panel',
+    id: 'profile-notifications',
+    'aria-labelledby': 'notifications-title',
+  },
+    el('div', { class: 'notif-panel__head' },
+      el('div', { class: 'notif-panel__heading' },
+        el('span', { class: 'notif-panel__sigil', 'aria-hidden': 'true' }, icon('bell')),
+        el('div', { class: 'notif-panel__titles' },
+          el('p', { class: 'notif-panel__eyebrow' }, 'Летопись ваших ответов'),
+          el('h2', { class: 'notif-panel__title', id: 'notifications-title' }, 'Оповещения ',
+            el('span', { class: 'notif-panel__count', id: 'notifications-unread-count' }, `${formatInt(unread)} непрочитанных`)),
+        ),
+      ),
+      unread > 0 ? el('button', {
+        type: 'button',
+        class: 'btn btn-sm btn-outline notif-panel__readall',
+        id: 'notifications-read-all',
+        'data-action': 'notifications-read-all',
+      }, icon('check'), 'Отметить все прочитанными') : null,
+    ),
+  );
+  if (n.loading && !n.loaded && items.length === 0) {
+    section.appendChild(el('div', { class: 'notif-state notif-state--loading', role: 'status' },
+      el('span', { class: 'spinner' }), el('span', null, 'Заглядываем в почтовую башню…')));
+    return section;
+  }
+  if (n.error && items.length === 0) {
+    section.appendChild(el('div', { class: 'notif-state notif-state--error', role: 'alert' },
+      el('p', null, 'Не удалось загрузить оповещения. Они не помешают читать ленту и профиль.'),
+      el('button', { type: 'button', class: 'btn btn-sm btn-outline', 'data-action': 'notifications-retry' },
+        icon('refresh'), 'Повторить')));
+    return section;
+  }
+  if (items.length === 0) {
+    section.appendChild(el('div', { class: 'notif-empty' },
+      icon('bell'),
+      el('p', { class: 'notif-empty__text' }, 'Пока тихо. Здесь появятся ответы на ваши посты.')));
+    return section;
+  }
+  const list = el('ul', { class: 'notif-list', id: 'notifications-list' });
+  for (const item of items.slice(0, 100)) list.appendChild(buildNotificationItem(item));
+  section.appendChild(list);
+  if (n.error) {
+    section.appendChild(el('p', { class: 'notif-panel__stale', role: 'status' },
+      'Связь ненадолго пропала — показаны последние загруженные оповещения.'));
+  }
+  return section;
+}
+
+function refreshNotificationsUI() {
+  updateNotificationsBadge();
+  syncWelcomeNotificationsNotice();
+  if (!state.user || !state.profile.active || state.profile.status !== 'ready' || state.profile.id !== state.user.id) return;
+  const current = document.getElementById('profile-notifications');
+  if (current && dom.profileView.contains(current)) current.replaceWith(buildNotificationsPanel());
+}
+
+async function loadNotifications({ force = false } = {}) {
+  if (!state.user) return;
+  if (state.notifications.loading && !force) return;
+  const epoch = state.epoch;
+  const seq = state.notifications.requestSeq + 1;
+  state.notifications.requestSeq = seq;
+  state.notifications.loading = true;
+  if (!state.notifications.loaded && state.notifications.items.length === 0) refreshNotificationsUI();
+  try {
+    let rows = await api.listMyNotifications();
+    if (epoch !== state.epoch || seq !== state.notifications.requestSeq || !state.user) return;
+    if (optimisticAllNotificationsReadAt) {
+      if (rows.every((row) => Boolean(row.readAt))) optimisticAllNotificationsReadAt = null;
+      else {
+        rows = rows.map((row) => (row.readAt ? row : { ...row, readAt: optimisticAllNotificationsReadAt }));
+      }
+    }
+    rows = rows.map((row) => {
+      if (row.readAt) {
+        optimisticNotificationReads.delete(row.id);
+        return row;
+      }
+      const stamp = optimisticNotificationReads.get(row.id);
+      return stamp ? { ...row, readAt: stamp } : row;
+    });
+    state.notifications.items = Array.isArray(rows) ? rows : [];
+    state.notifications.loaded = true;
+    state.notifications.error = null;
+  } catch (error) {
+    if (epoch !== state.epoch || seq !== state.notifications.requestSeq || !state.user) return;
+    if (isSessionError(error)) { await handleSessionExpired(); return; }
+    state.notifications.error = humanizeError(error, 'generic');
+  } finally {
+    if (epoch === state.epoch && seq === state.notifications.requestSeq && state.user) {
+      state.notifications.loading = false;
+      refreshNotificationsUI();
+    }
+  }
+}
+
+async function markAllNotificationsAsRead() {
+  const snapshot = state.notifications.items.map((item) => ({ item, readAt: item.readAt }));
+  const stamp = new Date().toISOString();
+  const affected = snapshot.filter(({ item }) => !item.readAt);
+  if (!affected.length) return;
+  optimisticAllNotificationsReadAt = stamp;
+  for (const { item } of affected) item.readAt = stamp;
+  refreshNotificationsUI();
+  try {
+    await api.markAllNotificationsRead();
+  } catch (error) {
+    optimisticAllNotificationsReadAt = null;
+    for (const { item, readAt } of snapshot) item.readAt = readAt;
+    refreshNotificationsUI();
+    if (isSessionError(error)) { await handleSessionExpired(); return; }
+    showToast('Не удалось отметить все оповещения прочитанными. Попробуйте ещё раз.', { error: true });
+  }
+}
+
+async function openNotification(id) {
+  if (!state.user || !id) return;
+  const item = state.notifications.items.find((entry) => entry.id === String(id));
+  if (!item) return;
+  const wasUnread = !item.readAt;
+  const previousReadAt = item.readAt;
+  if (!item.locationId || !item.postId) {
+    showToast('Ответ пока не загрузился. Возможно, его уже нет в ленте.', { error: true });
+    return;
+  }
+  if (wasUnread) {
+    const stamp = new Date().toISOString();
+    optimisticNotificationReads.set(item.id, stamp);
+    item.readAt = stamp;
+    refreshNotificationsUI();
+  }
+  state.pendingPostJump = { locationId: String(item.locationId), postId: String(item.postId) };
+  const target = `#/location/${encodeURIComponent(item.locationId)}`;
+  if (location.hash === target) {
+    state.pendingPostJump = null;
+    handleRouteChange();
+  } else {
+    location.hash = target;
+  }
+  if (!wasUnread) return;
+  try {
+    await api.markNotificationRead(id);
+  } catch (error) {
+    optimisticNotificationReads.delete(item.id);
+    item.readAt = previousReadAt;
+    refreshNotificationsUI();
+    if (isSessionError(error)) { await handleSessionExpired(); return; }
+    showToast('Не удалось отметить ответ прочитанным. Попробуйте ещё раз.', { error: true });
+  }
+}
+
 function updateUserChip() {
   if (!state.user || !dom.userChip) return;
   const name = state.myProfile?.displayName || state.user.displayName || 'Участник';
   const username = state.myProfile?.username || null;
   if (dom.userName) dom.userName.textContent = name;
-  dom.userChip.title = username ? `Открыть профиль: ${name} (@${username})` : `Открыть профиль: ${name}`;
-  dom.userChip.setAttribute('aria-label', username ? `Мой профиль: ${name}, @${username}` : `Мой профиль: ${name}`);
+  const unread = unreadNotificationsCount();
+  const alert = unread > 0 ? `Оповещения: ${unread} непрочитанных. ` : '';
+  dom.userChip.title = `${alert}${username ? `Открыть профиль: ${name} (@${username})` : `Открыть профиль: ${name}`}`;
+  dom.userChip.setAttribute('aria-label', `${alert}${username ? `Мой профиль: ${name}, @${username}` : `Мой профиль: ${name}`}`);
 }
 
 /** Store the member's own public card (no e-mail ever reaches this object). */
@@ -2716,6 +3086,7 @@ async function loadMyProfile() {
 
 function onUserChipClick() {
   if (!state.user) return;
+  state.pendingNotificationsScroll = unreadNotificationsCount() > 0;
   const handle = state.myProfile?.username || state.user.id;
   if (!handle) return;
   const target = `#/profile/${encodeURIComponent(handle)}`;
@@ -2732,6 +3103,7 @@ function openProfile(handle) {
   if (!clean) return;
   if (state.welcome.active) closeWelcomeView();
   if (state.directory.active) closeDirectoryView();
+  state.pendingPostJump = null;
   stopPolling();
   state.selectedId = null;
   state.reply.activePostId = null;
@@ -2742,6 +3114,9 @@ function openProfile(handle) {
     handle: clean,
     requestId: state.profile.requestId + 1,
   });
+  if (!(state.myProfile && (String(clean) === String(state.myProfile.username || state.myProfile.id)))) {
+    state.pendingNotificationsScroll = false;
+  }
   if (state.locations.loading || state.locations.loaded) renderCatalog();
   syncMainState();
   renderProfile();
@@ -2789,6 +3164,7 @@ async function loadProfile(handle, requestId, epoch) {
     state.profile.error = null;
     renderProfile();
     syncMainState();
+    if (state.user && state.profile.id === state.user.id) void loadNotifications({ force: true });
   } catch (error) {
     if (!isCurrent()) return;
     if (isSessionError(error)) { await handleSessionExpired(); return; }
@@ -2852,6 +3228,7 @@ function openMembersDirectory() {
   if (state.profile.active) closeProfileView();
   if (state.welcome.active) closeWelcomeView();
   stopPolling();
+  state.pendingPostJump = null;
   state.selectedId = null;
   state.reply.activePostId = null;
   if (state.ui.catalogOpen) closeCatalog();
@@ -2930,7 +3307,7 @@ function buildMembersMessage({ iconName = 'users', error = false, title, text, r
     }, icon('refresh'), 'Повторить'));
   }
   if (home) {
-    actions.appendChild(el('a', { class: 'btn btn-outline', href: '#/' }, icon('pin'), 'К локациям'));
+    actions.appendChild(el('a', { class: 'btn btn-outline', href: '#/locations' }, icon('pin'), 'К локациям'));
   }
   return el('div', { class: `main-state members-state${error ? ' members-state--error' : ''}`, role: error ? 'alert' : 'status' },
     el('div', { class: `main-state__ornament${error ? ' main-state__ornament--error' : ''}` }, icon(iconName)),
@@ -3091,7 +3468,7 @@ function renderWelcome() {
           el('a', {
             class: 'btn btn-welcome',
             id: 'welcome-cta',
-            href: '#/',
+            href: '#/locations',
             'aria-label': 'Открыть локации — войти в мир The Rescue',
           }, icon('pin'), el('span', null, 'Открыть локации')),
           el('a', { class: 'welcome__secondary', id: 'welcome-members-link', href: '#/members/' },
@@ -3101,12 +3478,14 @@ function renderWelcome() {
       ),
     ),
   ));
+  syncWelcomeNotificationsNotice();
 }
 
 function openWelcome() {
   if (!state.user) return;
   if (state.profile.active) closeProfileView();
   if (state.directory.active) closeDirectoryView();
+  state.pendingPostJump = null;
   stopPolling();
   state.selectedId = null;
   state.reply.activePostId = null;
@@ -3119,6 +3498,7 @@ function openWelcome() {
   renderWelcome();
   document.title = 'Добро пожаловать — The Rescue';
   window.scrollTo(0, 0);
+  void loadNotifications();
 }
 
 function closeWelcomeView() {
@@ -3305,8 +3685,18 @@ function renderProfile() {
         el('button', { type: 'button', class: 'btn btn-primary', id: 'profile-add-character-btn', 'data-action': 'add-character' },
           icon('plus'), 'Добавить персонажа'),
       ));
+      container.appendChild(buildNotificationsPanel());
     }
     container.appendChild(buildProfileGallery(p, own));
+    if (own && state.pendingNotificationsScroll) {
+      state.pendingNotificationsScroll = false;
+      window.setTimeout(() => {
+        const panel = document.getElementById('profile-notifications');
+        if (panel && dom.profileView && !dom.profileView.hidden) {
+          panel.scrollIntoView({ block: 'start', inline: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+        }
+      }, 80);
+    }
     return;
   }
   if (p.status === 'notfound') {
@@ -3343,6 +3733,9 @@ function onProfileClick(event) {
   else if (action === 'add-character') openCharacterDialog({ mode: 'create' });
   else if (action === 'edit-character') openCharacterDialog({ mode: 'edit', id: target.dataset.characterId });
   else if (action === 'delete-character') openCharacterDeleteDialog(target.dataset.characterId);
+  else if (action === 'notification-open') { event.preventDefault(); void openNotification(target.dataset.notificationId); }
+  else if (action === 'notifications-read-all') { event.preventDefault(); void markAllNotificationsAsRead(); }
+  else if (action === 'notifications-retry') { event.preventDefault(); void loadNotifications({ force: true }); }
 }
 
 function canManageOwnProfile() {
