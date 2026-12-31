@@ -8,7 +8,7 @@
  */
 // v6 ships the participant directory and atomically refreshes every cached
 // shell asset (also purges the mixed v4 cache from the earlier atlas deploy).
-const CACHE = 'the-rescue-shell-v6';
+const CACHE = 'the-rescue-shell-v7';
 
 const SHELL = [
   './index.html',
