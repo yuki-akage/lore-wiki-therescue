@@ -6,9 +6,10 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-// v6 ships the participant directory and atomically refreshes every cached
-// shell asset (also purges the mixed v4 cache from the earlier atlas deploy).
-const CACHE = 'the-rescue-shell-v7';
+// v9 ships illustrated location covers alongside reply notifications,
+// welcome-first entry and the Android-safe atlas link. The version bump
+// atomically refreshes every cached shell asset.
+const CACHE = 'the-rescue-shell-v9';
 
 const SHELL = [
   './index.html',
