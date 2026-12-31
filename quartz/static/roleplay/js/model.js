@@ -10,6 +10,18 @@ export const STORAGE_KEYS = Object.freeze({
   draftPrefix: 'therescue.web.draft.v1.',
 });
 
+/**
+ * Community role whitelist. The UI only uses this for convenience affordances
+ * (showing admin controls); every privileged action is enforced by the server.
+ * Unknown/missing values safely fall back to an ordinary member.
+ */
+export const PROFILE_ROLES = Object.freeze(['member', 'moderator', 'admin']);
+
+export function normalizeRole(value) {
+  const role = String(value ?? '').trim().toLowerCase();
+  return PROFILE_ROLES.includes(role) ? role : 'member';
+}
+
 function readCount(row, keys) {
   for (const key of keys) {
     const value = row[key];

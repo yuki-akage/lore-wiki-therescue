@@ -6,10 +6,24 @@
  * refresh once on HTTP 401. Nothing here logs headers, bodies or tokens.
  */
 import { ApiError, AuthError } from './errors.js';
-import { normalizeLocations, normalizePost, normalizePosts } from './model.js';
+import { normalizeLocations, normalizePost, normalizePosts, normalizeRole } from './model.js';
 
 const MAX_ROWS = 1000;
+const COVER_DATA_PREFIX = 'data:image/webp;base64,';
+const MAX_COVER_DATA_LENGTH = 500000;
 const NOTIFICATION_COLUMNS = 'id,recipient_id,actor_id,kind,read_at,created_at,post_id,target_post_id,actor_name,actor_username,location_id,location_title,location_region,reply_body,reply_created_at,target_body';
+
+/**
+ * Only render/attach cover images that already are strict WebP data URLs
+ * within the backend's octet limit. Anything else is ignored rather than
+ * being passed to an <img> or treated as a cover.
+ */
+function trustedCoverData(value) {
+  if (typeof value !== 'string' || value.length > MAX_COVER_DATA_LENGTH || !value.startsWith(COVER_DATA_PREFIX)) return null;
+  const payload = value.slice(COVER_DATA_PREFIX.length);
+  if (!payload || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return null;
+  return value;
+}
 
 function normalizeNotificationRow(row = {}) {
   const optionalId = (value) => (value === null || value === undefined || value === '' ? null : String(value));
@@ -120,9 +134,36 @@ export class RescueApi {
 
   async listLocations() {
     const query = `select=*&limit=${MAX_ROWS}`;
-    const data = await this._request(`/rest/v1/locations?${query}`);
+    // Location rows stay lean: community cover art lives in its own table and
+    // is attached in memory by location id before model normalization. A cover
+    // read failure rejects the catalog load explicitly instead of silently
+    // showing a half-loaded world.
+    const [data, covers] = await Promise.all([
+      this._request(`/rest/v1/locations?${query}`),
+      this.listLocationCovers(),
+    ]);
     if (!Array.isArray(data)) throw new ApiError('unexpected locations payload', { status: 502, code: 'bad_payload', kind: 'server' });
-    return normalizeLocations(data);
+    const coverByLocation = new Map(covers.map((cover) => [cover.locationId, cover.imageData]));
+    const rows = data.map((row) => {
+      const id = row && row.id !== null && row.id !== undefined ? String(row.id) : '';
+      const imageData = id ? coverByLocation.get(id) : null;
+      return imageData && !row.cover_url ? { ...row, cover_url: imageData } : row;
+    });
+    return normalizeLocations(rows);
+  }
+
+  /** Community-uploaded location covers, scoped to active authenticated members. */
+  async listLocationCovers() {
+    const data = await this._request('/rest/v1/location_covers?select=location_id,image_data&order=created_at.asc,location_id.asc&limit=1000');
+    if (!Array.isArray(data)) throw new ApiError('unexpected location covers payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    const covers = [];
+    for (const row of data) {
+      if (!row || typeof row !== 'object') continue;
+      const locationId = row.location_id === null || row.location_id === undefined ? '' : String(row.location_id);
+      const imageData = trustedCoverData(row.image_data);
+      if (locationId && imageData) covers.push({ locationId, imageData });
+    }
+    return covers;
   }
 
   /** Safe public member card by nickname or UUID (authenticated members only via RLS). */
@@ -131,10 +172,10 @@ export class RescueApi {
     if (!h || h.length > 80) return null;
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(h);
     const filter = uuid ? `id=eq.${encodeURIComponent(h)}` : `username=eq.${encodeURIComponent(h.toLowerCase())}`;
-    const data = await this._request(`/rest/v1/profiles?select=id,display_name,username,created_at&${filter}&limit=1`);
+    const data = await this._request(`/rest/v1/profiles?select=id,display_name,username,created_at,role&${filter}&limit=1`);
     if (!Array.isArray(data)) throw new ApiError('unexpected profile payload', { status: 502, code: 'bad_payload', kind: 'server' });
     const row = data[0];
-    return row ? { id: String(row.id), displayName: String(row.display_name || 'Участник'), username: row.username || null, createdAt: row.created_at || null } : null;
+    return row ? { id: String(row.id), displayName: String(row.display_name || 'Участник'), username: row.username || null, createdAt: row.created_at || null, role: normalizeRole(row.role) } : null;
   }
 
   /** Safe participant directory: active listed members with their published card count. */
@@ -264,16 +305,22 @@ export class RescueApi {
   }
 
   /** Calls public.create_location; returns the normalized locations row or null. */
-  async createLocation({ title, region = '', description = '' }) {
+  async createLocation({ title, region = '', description = '', coverData = null }) {
     const payload = {
       p_title: String(title ?? '').trim(),
       p_region: String(region ?? '').trim(),
       p_description: String(description ?? '').trim(),
+      p_cover_data: coverData || null,
     };
     const data = await this._request('/rest/v1/rpc/create_location', { method: 'POST', body: payload });
     const row = Array.isArray(data) ? data[0] : data;
     if (!row) return null;
-    return normalizeLocations([row])[0] || null;
+    // The RPC returns only the locations row; the separate cover row is not
+    // embedded. Attach the locally validated WebP so the new place shows its
+    // cover immediately, without an extra round-trip.
+    const safeCover = trustedCoverData(coverData);
+    const withCover = safeCover ? { ...row, cover_url: row.cover_url || safeCover } : row;
+    return normalizeLocations([withCover])[0] || null;
   }
 }
 

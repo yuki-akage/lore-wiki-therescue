@@ -11,7 +11,7 @@ import { RescueApi } from './api.js';
 import { humanizeError, isSessionError } from './errors.js';
 import {
   sortLocationsForCatalog, filterLocations, buildThreads, mergePosts,
-  parseHashRoute, buildLocationHash, createDraftStore, resolveLocationTarget,
+  parseHashRoute, buildLocationHash, createDraftStore, resolveLocationTarget, normalizeRole,
 } from './model.js';
 import {
   uuidv4, isUuid, formatTimestamp, formatClock, countLabel, initialOf, toneFor,
@@ -47,7 +47,7 @@ const state = {
   feeds: new Map(),
   composers: new Map(),
   reply: { activePostId: null, drafts: new Map() },
-  create: { open: false, sending: false },
+  create: { open: false, sending: false, coverData: null, processing: false, processingSeq: 0 },
   // Public profile route (#/profile/<handle>): the single source of truth for
   // the gallery, the character editor and the signed-in member's own card.
   profile: createProfileState(),
@@ -62,10 +62,10 @@ const state = {
   pendingNotificationsScroll: false,
   profileDialog: { open: false, sending: false },
   characterDialog: {
-    open: false, mode: 'create', id: null, existingAvatar: '', avatarData: null,
-    processing: false, processingSeq: 0, sending: false,
+    open: false, mode: 'create', id: null, ownerId: null, ownerName: '', own: true,
+    existingAvatar: '', avatarData: null, processing: false, processingSeq: 0, sending: false,
   },
-  characterDelete: { open: false, id: null, sending: false },
+  characterDelete: { open: false, id: null, ownerId: null, ownerName: '', own: true, sending: false },
   ui: {
     expiring: false,
     catalogOpen: false,
@@ -122,6 +122,13 @@ const AVATAR_WEBP_QUALITY = 0.82;
 const MAX_AVATAR_FILE_BYTES = 15 * 1024 * 1024;
 const MAX_AVATAR_SOURCE_SIDE = 12000;
 const MAX_AVATAR_DATA_LENGTH = 500000;
+const COVER_WIDTH = 1200;
+const COVER_HEIGHT = 750;
+const COVER_WEBP_QUALITY = 0.78;
+const MAX_COVER_FILE_BYTES = 15 * 1024 * 1024;
+const MAX_COVER_SOURCE_SIDE = 12000;
+const MAX_COVER_DATA_LENGTH = 500000;
+const COVER_DATA_PREFIX = 'data:image/webp;base64,';
 const DISPLAY_NAME_MAX = 80;
 const USERNAME_MAX = 64;
 const CHARACTER_NAME_MAX = 120;
@@ -138,6 +145,7 @@ function createProfileState(overrides = {}) {
     displayName: '',
     username: null,
     createdAt: null,
+    role: 'member',
     characters: [],
     error: null,
     ...overrides,
@@ -257,6 +265,7 @@ function cacheStaticDom() {
     mainRetryWrap: null,
     installBtn: $('install-btn'),
     userName: $('user-name'),
+    userRole: $('user-chip-role'),
     userAvatar: $('user-avatar'),
     userChip: $('user-chip'),
     notifBadge: $('notif-badge'),
@@ -273,6 +282,14 @@ function cacheStaticDom() {
     createTitleCount: $('create-title-count'),
     createRegionCount: $('create-region-count'),
     createDescriptionCount: $('create-description-count'),
+    createCoverInput: $('create-cover-input'),
+    createCoverPhoto: $('create-cover-photo'),
+    createCoverRemove: $('create-cover-remove'),
+    createCoverError: $('create-cover-error'),
+    createCoverPreview: $('create-cover-preview'),
+    createCoverPreviewImg: $('create-cover-preview-img'),
+    createCoverPlaceholder: $('create-cover-placeholder'),
+    createCoverLoading: $('create-cover-loading'),
     createClose: $('create-close'),
     createCancel: $('create-cancel'),
     createSubmit: $('create-submit'),
@@ -295,6 +312,7 @@ function cacheStaticDom() {
     characterForm: $('character-form'),
     characterFormError: $('character-form-error'),
     characterDialogTitle: $('character-dialog-title'),
+    characterDialogIntro: $('character-dialog-intro'),
     characterDialogClose: $('character-dialog-close'),
     characterCancel: $('character-cancel'),
     characterSave: $('character-save'),
@@ -362,6 +380,8 @@ function bindStaticEvents() {
   // Create dialog
   dom.createForm.addEventListener('submit', onCreateSubmit);
   dom.createForm.addEventListener('input', onCreateInput);
+  dom.createCoverInput.addEventListener('change', onCoverPhotoChange);
+  dom.createCoverRemove.addEventListener('click', onCoverRemoveClick);
   dom.createClose.addEventListener('click', closeCreateDialog);
   dom.createCancel.addEventListener('click', closeCreateDialog);
   dom.createDialog.addEventListener('cancel', (event) => {
@@ -369,6 +389,10 @@ function bindStaticEvents() {
   });
   dom.createDialog.addEventListener('close', () => {
     state.create.open = false;
+    // Any in-flight cover conversion belongs to the closed dialog instance.
+    state.create.processingSeq = (state.create.processingSeq || 0) + 1;
+    state.create.processing = false;
+    syncCreateCoverPreview();
   });
   dom.createDialog.addEventListener('click', (event) => {
     if (event.target === dom.createDialog && !state.create.sending) closeCreateDialog();
@@ -940,10 +964,10 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   state.profileDialog = { open: false, sending: false };
   if (state.characterDialog) state.characterDialog.processingSeq = (state.characterDialog.processingSeq || 0) + 1;
   state.characterDialog = {
-    open: false, mode: 'create', id: null, existingAvatar: '', avatarData: null,
-    processing: false, processingSeq: 0, sending: false,
+    open: false, mode: 'create', id: null, ownerId: null, ownerName: '', own: true,
+    existingAvatar: '', avatarData: null, processing: false, processingSeq: 0, sending: false,
   };
-  state.characterDelete = { open: false, id: null, sending: false };
+  state.characterDelete = { open: false, id: null, ownerId: null, ownerName: '', own: true, sending: false };
   for (const dialog of [dom.profileDialog, dom.characterDialog, dom.characterDeleteDialog]) {
     if (dialog && dialog.open) { try { dialog.close(); } catch { /* ignore */ } }
   }
@@ -962,7 +986,11 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   state.ui.renderedFeedLocation = null;
   state.ui.catalogOpen = false;
   state.ui.scrollCatalogToActive = false;
+  state.create.open = false;
   state.create.sending = false;
+  state.create.processing = false;
+  state.create.processingSeq = (state.create.processingSeq || 0) + 1;
+  state.create.coverData = null;
   if (clearDrafts) drafts.clearAll();
   if (dom.createDialog?.open) dom.createDialog.close();
   if (dom.catalog) {
@@ -1019,6 +1047,7 @@ function resetWorkspace({ clearDrafts = false } = {}) {
     highlightTimer = null;
   }
   resetCreateForm();
+  syncAdminUi();
   syncCatalogMode();
   syncMainState();
 }
@@ -2654,23 +2683,63 @@ function updateCreateCounters() {
   dom.createDescriptionCount.textContent = `${formatInt(dom.createDescriptionInput.value.length)} / ${formatInt(LIMITS.locationDescriptionMax)}`;
 }
 
+/** Mirror create-dialog cover state (empty / converting / ready) into its controls. */
+function syncCreateCoverPreview() {
+  const c = state.create;
+  if (!dom.createCoverPreview) return;
+  const src = c.coverData || '';
+  const loading = Boolean(c.processing);
+  const sending = Boolean(c.sending);
+  dom.createCoverPreview.classList.toggle('is-loading', loading);
+  dom.createCoverPreview.dataset.state = loading ? 'loading' : (src ? 'ready' : 'empty');
+  dom.createCoverPreview.setAttribute('aria-busy', loading ? 'true' : 'false');
+  dom.createCoverLoading.hidden = !loading;
+  dom.createCoverPlaceholder.hidden = loading || Boolean(src);
+  dom.createCoverPreviewImg.hidden = loading || !src;
+  if (src && !loading) {
+    if (dom.createCoverPreviewImg.getAttribute('src') !== src) dom.createCoverPreviewImg.src = src;
+    dom.createCoverPreviewImg.alt = 'Предпросмотр обложки локации';
+  } else if (!loading) {
+    dom.createCoverPreviewImg.removeAttribute('src');
+  }
+  if (dom.createCoverInput) dom.createCoverInput.disabled = sending;
+  if (dom.createCoverRemove) {
+    dom.createCoverRemove.hidden = loading || !src;
+    dom.createCoverRemove.disabled = sending || loading;
+  }
+  if (dom.createSubmit && !sending) dom.createSubmit.disabled = Boolean(loading);
+  if (dom.createForm) dom.createForm.setAttribute('aria-busy', sending || loading ? 'true' : 'false');
+  if (dom.createCoverPhoto) {
+    dom.createCoverPhoto.classList.toggle('is-disabled', sending);
+    dom.createCoverPhoto.setAttribute('aria-disabled', sending ? 'true' : 'false');
+  }
+  const coverLabel = dom.createCoverPhoto ? dom.createCoverPhoto.querySelector('[data-cover-label]') : null;
+  if (coverLabel) coverLabel.textContent = src ? 'Заменить обложку' : 'Выбрать обложку';
+}
+
 function resetCreateForm() {
   if (!dom.createForm) return;
+  // Invalidate any in-flight FileReader/Image/canvas conversion from a previous dialog instance.
+  state.create.processingSeq = (state.create.processingSeq || 0) + 1;
+  state.create.processing = false;
+  state.create.coverData = null;
   dom.createForm.reset();
   dom.createFormError.hidden = true;
   dom.createFormError.textContent = '';
   setFieldError(dom.createTitleInput, dom.createTitleError, '');
   setFieldError(dom.createRegionInput, dom.createRegionError, '');
   setFieldError(dom.createDescriptionInput, dom.createDescriptionError, '');
+  setFieldError(dom.createCoverInput, dom.createCoverError, '');
   dom.createClose.disabled = false;
   dom.createCancel.disabled = false;
   setBusy(dom.createSubmit, false, 'Создаём…', 'Создать локацию');
   state.create.sending = false;
   updateCreateCounters();
+  syncCreateCoverPreview();
 }
 
 function openCreateDialog() {
-  if (!state.user || state.create.open) return;
+  if (!state.user || state.create.open || !isAdmin()) return;
   resetCreateForm();
   state.create.open = true;
   if (typeof dom.createDialog.showModal === 'function') dom.createDialog.showModal();
@@ -2682,6 +2751,8 @@ function openCreateDialog() {
 
 function closeCreateDialog() {
   if (state.create.sending) return;
+  state.create.processingSeq = (state.create.processingSeq || 0) + 1;
+  state.create.processing = false;
   if (dom.createDialog.open) dom.createDialog.close();
   else dom.createDialog.removeAttribute('open');
   state.create.open = false;
@@ -2689,6 +2760,7 @@ function closeCreateDialog() {
 
 function onCreateInput(event) {
   const target = event.target;
+  if (target === dom.createCoverInput) return;
   if (target === dom.createTitleInput) setFieldError(dom.createTitleInput, dom.createTitleError, '');
   else if (target === dom.createRegionInput) setFieldError(dom.createRegionInput, dom.createRegionError, '');
   else if (target === dom.createDescriptionInput) setFieldError(dom.createDescriptionInput, dom.createDescriptionError, '');
@@ -2696,9 +2768,107 @@ function onCreateInput(event) {
   updateCreateCounters();
 }
 
+/**
+ * Turn any browser-decodable image into a 1200×750 center-cropped WebP cover.
+ * The same math as object-fit: cover — fill the frame, crop the overflowing axis.
+ */
+async function processCreateCoverImage(file) {
+  const dataUrl = await readCharacterFile(file);
+  const image = await loadCharacterImage(dataUrl);
+  const sourceWidth = image.naturalWidth || image.width;
+  const sourceHeight = image.naturalHeight || image.height;
+  if (!sourceWidth || !sourceHeight) throw userFacingError('Не удалось определить размер изображения. Попробуйте другой файл.');
+  if (Math.max(sourceWidth, sourceHeight) > MAX_COVER_SOURCE_SIDE) {
+    throw userFacingError('Изображение слишком большое по размерам. Выберите файл поменьше.');
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = COVER_WIDTH;
+  canvas.height = COVER_HEIGHT;
+  let output = '';
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('canvas_unavailable');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const scale = Math.max(COVER_WIDTH / sourceWidth, COVER_HEIGHT / sourceHeight);
+    const drawWidth = sourceWidth * scale;
+    const drawHeight = sourceHeight * scale;
+    ctx.drawImage(image, (COVER_WIDTH - drawWidth) / 2, (COVER_HEIGHT - drawHeight) / 2, drawWidth, drawHeight);
+    output = canvas.toDataURL('image/webp', COVER_WEBP_QUALITY);
+  } catch {
+    throw userFacingError('Не удалось подготовить обложку. Попробуйте другое изображение.');
+  }
+  if (!output || !output.startsWith(COVER_DATA_PREFIX)) {
+    throw userFacingError('Браузер не смог сохранить обложку в формате WebP. Откройте The Rescue в актуальной версии Chrome, Edge или Firefox.');
+  }
+  if (output.length > MAX_COVER_DATA_LENGTH) {
+    throw userFacingError('Обложка получилась слишком большой. Попробуйте другое изображение или уменьшите его.');
+  }
+  return output;
+}
+
+async function onCoverPhotoChange() {
+  const c = state.create;
+  if (!c.open) return;
+  const seq = ++c.processingSeq;
+  const file = dom.createCoverInput.files && dom.createCoverInput.files[0];
+  setFieldError(dom.createCoverInput, dom.createCoverError, '');
+  c.coverData = null;
+  if (!file) {
+    c.processing = false;
+    syncCreateCoverPreview();
+    return;
+  }
+  const type = String(file.type || '').toLowerCase();
+  let problem = '';
+  if (!type || !type.startsWith('image/')) {
+    problem = 'Выберите файл изображения: JPEG, PNG, WebP или GIF.';
+  } else if (file.size <= 0) {
+    problem = 'Файл пуст. Выберите другое изображение.';
+  } else if (file.size > MAX_COVER_FILE_BYTES) {
+    const megabytes = (file.size / (1024 * 1024)).toFixed(1).replace('.', ',');
+    problem = `Файл слишком большой (${megabytes} МБ). Максимум — 15 МБ. Выберите изображение поменьше.`;
+  }
+  if (problem) {
+    c.processing = false;
+    setFieldError(dom.createCoverInput, dom.createCoverError, problem);
+    syncCreateCoverPreview();
+    return;
+  }
+  c.processing = true;
+  syncCreateCoverPreview();
+  try {
+    const result = await processCreateCoverImage(file);
+    if (seq !== c.processingSeq || !c.open || state.create !== c) return;
+    c.processing = false;
+    c.coverData = result;
+    setFieldError(dom.createCoverInput, dom.createCoverError, '');
+    syncCreateCoverPreview();
+  } catch (error) {
+    if (seq !== c.processingSeq || !c.open || state.create !== c) return;
+    c.processing = false;
+    c.coverData = null;
+    setFieldError(dom.createCoverInput, dom.createCoverError, error && error.userMessage ? error.userMessage : 'Не удалось подготовить обложку. Попробуйте другое изображение.');
+    syncCreateCoverPreview();
+  }
+}
+
+function onCoverRemoveClick() {
+  const c = state.create;
+  if (!c.open || c.sending) return;
+  c.processingSeq += 1;
+  c.processing = false;
+  c.coverData = null;
+  if (dom.createCoverInput) dom.createCoverInput.value = '';
+  setFieldError(dom.createCoverInput, dom.createCoverError, '');
+  syncCreateCoverPreview();
+}
+
 async function onCreateSubmit(event) {
   event.preventDefault();
-  if (state.create.sending) return;
+  if (state.create.sending || state.create.processing) return;
+  if (!isAdmin()) { closeCreateDialog(); return; }
+  const coverData = state.create.coverData || null;
   const title = dom.createTitleInput.value.trim();
   const region = dom.createRegionInput.value.trim();
   const description = dom.createDescriptionInput.value.trim();
@@ -2737,8 +2907,9 @@ async function onCreateSubmit(event) {
   setBusy(dom.createSubmit, true, 'Создаём…', 'Создать локацию');
   dom.createClose.disabled = true;
   dom.createCancel.disabled = true;
+  syncCreateCoverPreview();
   try {
-    let created = await api.createLocation({ title, region, description });
+    let created = await api.createLocation({ title, region, description, coverData });
     if (epoch !== state.epoch) return;
     if (!created) {
       // Defensive fallback: locate the freshly created row in the catalog.
@@ -2766,6 +2937,7 @@ async function onCreateSubmit(event) {
     setBusy(dom.createSubmit, false, 'Создаём…', 'Создать локацию');
     dom.createClose.disabled = false;
     dom.createCancel.disabled = false;
+    syncCreateCoverPreview();
     if (isSessionError(error)) {
       await handleSessionExpired();
       return;
@@ -3048,14 +3220,36 @@ function updateUserChip() {
   dom.userChip.setAttribute('aria-label', `${alert}${username ? `Мой профиль: ${name}, @${username}` : `Мой профиль: ${name}`}`);
 }
 
+/**
+ * Convenience flag only: the database is authoritative for every privileged
+ * action. Until the signed-in member's own profile has loaded with role
+ * "admin", all admin-only controls stay hidden.
+ */
+function isAdmin() {
+  return Boolean(state.user && state.myProfile?.role === 'admin');
+}
+
+/** Show admin-only controls only for a confirmed admin; everyone else keeps them hidden. */
+function syncAdminUi() {
+  const admin = isAdmin();
+  if (dom.newLocationBtn) dom.newLocationBtn.hidden = !admin;
+  if (dom.mainCreateBtn) dom.mainCreateBtn.hidden = !admin;
+  if (dom.userRole) dom.userRole.textContent = admin ? 'администратор сообщества' : 'участник сообщества';
+}
+
 /** Store the member's own public card (no e-mail ever reaches this object). */
 function applyOwnProfile(profile) {
   if (!state.user || !profile || profile.id !== state.user.id) return;
+  const previousRole = state.myProfile?.role || 'member';
+  // Profile edits send only name/nickname; keep the already confirmed role
+  // when the constructed response omits it.
+  const role = profile.role === undefined ? previousRole : normalizeRole(profile.role);
   state.myProfile = {
     id: profile.id,
     displayName: profile.displayName || state.user.displayName || 'Участник',
     username: profile.username || null,
     createdAt: profile.createdAt || null,
+    role,
   };
   // Invalidate an older background fetch so it cannot overwrite a fresh save.
   state.myProfileSeq += 1;
@@ -3065,6 +3259,13 @@ function applyOwnProfile(profile) {
     dom.userAvatar.dataset.tone = String(toneFor(state.user.id || state.user.displayName));
   }
   updateUserChip();
+  syncAdminUi();
+  if (state.profile.active && state.profile.status === 'ready') {
+    // The role may just have arrived after the gallery: refresh the current
+    // page so admin affordances appear only now, without a manual reload.
+    if (state.profile.id === state.user.id) state.profile.role = role;
+    renderProfile();
+  }
 }
 
 async function loadMyProfile() {
@@ -3154,6 +3355,7 @@ async function loadProfile(handle, requestId, epoch) {
     state.profile.displayName = profile.displayName || 'Участник';
     state.profile.username = profile.username || null;
     state.profile.createdAt = profile.createdAt || null;
+    state.profile.role = normalizeRole(profile.role);
     if (state.user && profile.id === state.user.id) applyOwnProfile(profile);
     const characters = await api.listCharacters(profile.id);
     if (!isCurrent()) return;
@@ -3536,6 +3738,12 @@ function buildProfileHero(p, own) {
   }
   meta.appendChild(el('span', { class: 'profile-hero__meta-item' },
     icon('quill'), el('span', { id: 'profile-characters-count' }, charactersLabel(p.characters.length))));
+  if (p.role === 'admin') {
+    meta.appendChild(el('span', {
+      class: 'profile-hero__meta-item profile-hero__role-badge', id: 'profile-role-badge',
+      title: 'Роль в сообществе: администратор',
+    }, icon('spark'), el('span', null, 'Администратор')));
+  }
   return el('section', { class: 'profile-hero', id: 'profile-hero', 'aria-labelledby': 'profile-name' },
     el('img', { class: 'profile-hero__watermark', src: 'assets/brand/rose-symbol.svg', alt: '', 'aria-hidden': 'true', width: '310', height: '310' }),
     el('div', { class: 'profile-hero__inner' },
@@ -3589,9 +3797,10 @@ function buildProfileMessage({ iconName = 'users', error = false, title, text, r
   );
 }
 
-function buildCharacterCard(c, own) {
+function buildCharacterCard(c, canManage, { otherOwner = false, ownerName = '' } = {}) {
   const id = String(c.id);
   const name = c.name || 'Без имени';
+  const ownerHint = otherOwner && ownerName ? ` на странице участника ${ownerName}` : '';
   const hasPortrait = typeof c.avatar === 'string' && /^data:image\/webp;base64,/.test(c.avatar);
   const frame = el('div', { class: 'character-card__frame' },
     hasPortrait
@@ -3614,15 +3823,15 @@ function buildCharacterCard(c, own) {
     el('h3', { class: 'character-card__name' }, name),
     tags,
   );
-  if (own) {
+  if (canManage) {
     body.appendChild(el('div', { class: 'character-card__actions' },
       el('button', {
         type: 'button', class: 'btn btn-sm character-card__edit', 'data-action': 'edit-character', 'data-character-id': id,
-        'aria-label': `Изменить персонажа ${name}`,
+        'aria-label': `Изменить персонажа ${name}${ownerHint}`,
       }, 'Изменить'),
       el('button', {
         type: 'button', class: 'btn btn-sm btn-ghost character-card__delete', 'data-action': 'delete-character', 'data-character-id': id,
-        'aria-label': `Удалить персонажа ${name}`,
+        'aria-label': `Удалить персонажа ${name}${ownerHint}`,
       }, 'Удалить'),
     ));
   }
@@ -3630,11 +3839,14 @@ function buildCharacterCard(c, own) {
     el('article', { class: 'character-card__inner' }, frame, body));
 }
 
-function buildProfileGallery(p, own) {
+function buildProfileGallery(p, own, canManage = own) {
+  const displayName = p.displayName || 'Участник';
+  const adminOther = !own && canManage;
+  const eyebrow = own ? 'Ваши герои' : (adminOther ? 'Галерея участника · режим администратора' : 'Галерея участника');
   const section = el('section', { class: 'profile-gallery', 'aria-labelledby': 'profile-gallery-title' },
     el('div', { class: 'profile-gallery__head' },
       el('div', null,
-        el('p', { class: 'eyebrow' }, own ? 'Ваши герои' : 'Галерея участника'),
+        el('p', { class: 'eyebrow' }, eyebrow),
         el('h2', { class: 'profile-gallery__title', id: 'profile-gallery-title' },
           'Персонажи ', el('span', { class: 'profile-gallery__count' }, String(p.characters.length))),
       ),
@@ -3646,15 +3858,39 @@ function buildProfileGallery(p, own) {
       el('h3', { class: 'feed-empty__title' }, own ? 'Здесь появится ваш первый персонаж' : 'Пока без персонажей'),
       el('p', { class: 'feed-empty__text' }, own
         ? 'Нажмите «Добавить персонажа», загрузите портрет и добавьте несколько штрихов — карточка сразу появится в галерее.'
-        : 'У этого участника пока нет опубликованных карточек персонажей.'),
-      own ? el('button', { type: 'button', class: 'btn btn-primary', 'data-action': 'add-character' }, icon('plus'), 'Добавить персонажа') : null,
+        : (adminOther
+          ? `У участника ${displayName} пока нет опубликованных карточек персонажей. Как администратор вы можете добавить первую — она сразу появится в галерее.`
+          : 'У этого участника пока нет опубликованных карточек персонажей.')),
+      canManage ? el('button', {
+        type: 'button', class: 'btn btn-primary', 'data-action': 'add-character',
+        'aria-label': adminOther ? `Добавить персонажа на страницу участника ${displayName}` : null,
+      }, icon('plus'), 'Добавить персонажа') : null,
     ));
     return section;
   }
-  const list = el('ul', { class: 'character-gallery', id: 'profile-gallery', 'aria-label': own ? 'Ваши персонажи' : `Персонажи: ${p.displayName || 'участник'}` });
-  for (const character of p.characters) list.appendChild(buildCharacterCard(character, own));
+  const listLabel = own ? 'Ваши персонажи' : (adminOther ? `Персонажи участника ${displayName}: управление администратора` : `Персонажи: ${displayName}`);
+  const list = el('ul', { class: 'character-gallery', id: 'profile-gallery', 'aria-label': listLabel });
+  for (const character of p.characters) list.appendChild(buildCharacterCard(character, canManage, { otherOwner: adminOther, ownerName: displayName }));
   section.appendChild(list);
   return section;
+}
+
+function buildProfileAdminBar(p) {
+  const displayName = p.displayName || 'Участник';
+  return el('div', {
+    class: 'profile-admin-bar', id: 'profile-admin-bar', role: 'region',
+    'aria-label': `Действия администратора на странице участника ${displayName}`,
+  },
+    el('div', { class: 'profile-admin-bar__copy' },
+      el('p', { class: 'profile-admin-bar__title' }, icon('spark'), el('span', null, 'Режим администратора')),
+      el('p', { class: 'profile-admin-bar__note' },
+        `Вы вошли как администратор. Можно добавлять, редактировать и удалять персонажей на странице участника ${displayName}.`),
+    ),
+    el('button', {
+      type: 'button', class: 'btn btn-primary', id: 'profile-add-character-btn', 'data-action': 'add-character',
+      'aria-label': `Добавить персонажа на страницу участника ${displayName}`,
+    }, icon('plus'), 'Добавить персонажа'),
+  );
 }
 
 function renderProfile() {
@@ -3677,6 +3913,8 @@ function renderProfile() {
     const displayName = p.displayName || 'Участник';
     document.title = `${displayName} — The Rescue`;
     const own = Boolean(state.user && p.id === state.user.id);
+    const adminViewingOther = !own && isAdmin();
+    const manageCharacters = canManageProfileCharacters();
     container.appendChild(buildProfileHero(p, own));
     if (own) {
       container.appendChild(el('div', { class: 'profile-actions', 'aria-label': 'Управление профилем' },
@@ -3686,8 +3924,10 @@ function renderProfile() {
           icon('plus'), 'Добавить персонажа'),
       ));
       container.appendChild(buildNotificationsPanel());
+    } else if (adminViewingOther) {
+      container.appendChild(buildProfileAdminBar(p));
     }
-    container.appendChild(buildProfileGallery(p, own));
+    container.appendChild(buildProfileGallery(p, own, manageCharacters));
     if (own && state.pendingNotificationsScroll) {
       state.pendingNotificationsScroll = false;
       window.setTimeout(() => {
@@ -3740,6 +3980,16 @@ function onProfileClick(event) {
 
 function canManageOwnProfile() {
   return Boolean(state.user && state.profile.active && state.profile.status === 'ready' && state.profile.id === state.user.id);
+}
+
+/**
+ * Character management is allowed on one's own page and, for a confirmed
+ * admin, on any other member's public page. Editing another member's profile
+ * name/nickname stays owner-only (canManageOwnProfile).
+ */
+function canManageProfileCharacters() {
+  if (!state.user || !state.profile.active || state.profile.status !== 'ready' || !state.profile.id) return false;
+  return state.profile.id === state.user.id || isAdmin();
 }
 
 function sortProfileCharacters(list) {
@@ -3980,16 +4230,24 @@ function clearCharacterErrors() {
 }
 
 function openCharacterDialog({ mode = 'create', id = null } = {}) {
-  if (!canManageOwnProfile() || state.characterDialog.open) return;
+  if (!canManageProfileCharacters() || state.characterDialog.open) return;
   const editing = mode === 'edit';
   const character = editing ? state.profile.characters.find((c) => c.id === String(id)) : null;
   if (editing && !character) return;
+  // Capture the gallery owner at open time: an admin acting on another
+  // member's page writes to that target profile, never to their own id.
+  const ownerId = state.profile.id;
+  const ownerName = state.profile.displayName || 'Участник';
+  const own = ownerId === state.user.id;
   const previous = state.characterDialog;
   previous.processingSeq = (previous.processingSeq || 0) + 1;
   state.characterDialog = {
     open: true,
     mode: editing ? 'edit' : 'create',
     id: editing ? character.id : null,
+    ownerId,
+    ownerName,
+    own,
     existingAvatar: editing ? (character.avatar || '') : '',
     avatarData: null,
     processing: false,
@@ -3998,7 +4256,13 @@ function openCharacterDialog({ mode = 'create', id = null } = {}) {
   };
   dom.characterForm.reset();
   clearCharacterErrors();
-  dom.characterDialogTitle.textContent = editing ? 'Изменить персонажа' : 'Добавить персонажа';
+  const titleBase = editing ? 'Изменить персонажа' : 'Добавить персонажа';
+  dom.characterDialogTitle.textContent = own ? titleBase : `${titleBase} — ${ownerName}`;
+  if (dom.characterDialogIntro) {
+    dom.characterDialogIntro.textContent = own
+      ? 'Карточка появится на вашей публичной странице. Портрет кадрируется по центру в вертикальный формат 256 × 376 и сохраняется в WebP.'
+      : `Карточка появится на публичной странице участника ${ownerName}. Портрет кадрируется по центру в вертикальный формат 256 × 376 и сохраняется в WebP.`;
+  }
   dom.characterName.value = editing ? character.name : '';
   dom.characterRace.value = editing ? character.race : '';
   dom.characterAge.value = editing ? character.age : '';
@@ -4149,7 +4413,7 @@ async function onCharacterSubmit(event) {
   event.preventDefault();
   const d = state.characterDialog;
   if (!d.open || d.sending || d.processing) return;
-  if (!canManageOwnProfile()) { closeCharacterDialog(); return; }
+  if (!canManageProfileCharacters()) { closeCharacterDialog(); return; }
   clearCharacterErrors();
   const name = dom.characterName.value.trim();
   const race = dom.characterRace.value.trim();
@@ -4183,7 +4447,11 @@ async function onCharacterSubmit(event) {
     return;
   }
   const epoch = state.epoch;
-  const userId = state.user.id;
+  // Target the captured gallery owner: for an admin on another member's page
+  // this is that member's profile id; for the owner it is their own id.
+  const targetOwnerId = d.ownerId;
+  const targetOwnerName = d.ownerName || 'участник';
+  const actingOnOther = targetOwnerId !== state.user.id;
   const editing = d.mode === 'edit';
   const editingId = d.id;
   d.sending = true;
@@ -4191,11 +4459,11 @@ async function onCharacterSubmit(event) {
   try {
     if (!editing) {
       const order = state.profile.characters.reduce((max, c) => Math.max(max, Number(c.order) || 0), 0) + 1;
-      const created = await api.createCharacter({ ownerId: userId, name, race, age, avatar, order });
+      const created = await api.createCharacter({ ownerId: targetOwnerId, name, race, age, avatar, order });
       if (epoch !== state.epoch) return;
       const normalized = normalizeCharacterRow(created, { name, race, age, avatar, order });
       if (!normalized || !normalized.id) throw userFacingError('Не удалось сохранить персонажа. Обновите страницу и попробуйте ещё раз.');
-      if (state.profile.active && state.profile.id === userId) {
+      if (state.profile.active && state.profile.id === targetOwnerId) {
         state.profile.characters = sortProfileCharacters([
           ...state.profile.characters.filter((c) => c.id !== normalized.id),
           normalized,
@@ -4205,13 +4473,13 @@ async function onCharacterSubmit(event) {
       d.sending = false;
       syncCharacterSaveState();
       closeCharacterDialog();
-      showToast('Персонаж добавлен в галерею.');
+      showToast(actingOnOther ? `Персонаж добавлен в галерею ${targetOwnerName}.` : 'Персонаж добавлен в галерею.');
     } else {
       const fields = { name, race, age_label: age };
       if (d.avatarData) fields.avatar_data = d.avatarData;
       const updated = await api.updateCharacter(editingId, fields);
       if (epoch !== state.epoch) return;
-      if (state.profile.active && state.profile.id === userId) {
+      if (state.profile.active && state.profile.id === targetOwnerId) {
         state.profile.characters = sortProfileCharacters(state.profile.characters.map((c) => (c.id === editingId
           ? normalizeCharacterRow(updated, { ...c, name, race, age, avatar: fields.avatar_data || c.avatar })
           : c)));
@@ -4220,7 +4488,7 @@ async function onCharacterSubmit(event) {
       d.sending = false;
       syncCharacterSaveState();
       closeCharacterDialog();
-      showToast('Персонаж обновлён.');
+      showToast(actingOnOther ? `Персонаж обновлён в галерее ${targetOwnerName}.` : 'Персонаж обновлён.');
     }
   } catch (error) {
     if (epoch !== state.epoch) return;
@@ -4233,11 +4501,16 @@ async function onCharacterSubmit(event) {
 }
 
 function openCharacterDeleteDialog(id) {
-  if (!canManageOwnProfile() || state.characterDelete.open) return;
+  if (!canManageProfileCharacters() || state.characterDelete.open) return;
   const character = state.profile.characters.find((c) => c.id === String(id));
   if (!character) return;
-  state.characterDelete = { open: true, id: character.id, sending: false };
-  dom.characterDeleteText.textContent = `Персонаж «${character.name}» и его портрет будут удалены с вашей страницы. Это действие нельзя отменить.`;
+  const ownerId = state.profile.id;
+  const ownerName = state.profile.displayName || 'участник';
+  const own = ownerId === state.user.id;
+  state.characterDelete = { open: true, id: character.id, ownerId, ownerName, own, sending: false };
+  dom.characterDeleteText.textContent = own
+    ? `Персонаж «${character.name}» и его портрет будут удалены с вашей страницы. Это действие нельзя отменить.`
+    : `Персонаж «${character.name}» и его портрет будут удалены со страницы участника ${ownerName}. Это действие нельзя отменить.`;
   dom.characterDeleteError.hidden = true;
   dom.characterDeleteError.textContent = '';
   dom.characterDeleteClose.disabled = false;
@@ -4254,15 +4527,15 @@ function closeCharacterDeleteDialog() {
   if (state.characterDelete.sending) return;
   state.characterDelete.open = false;
   state.characterDelete.id = null;
+  state.characterDelete.ownerId = null;
   if (dom.characterDeleteDialog.open) dom.characterDeleteDialog.close();
   else dom.characterDeleteDialog.removeAttribute('open');
 }
 
 async function onCharacterDeleteConfirm() {
-  const id = state.characterDelete.id;
-  if (!id || state.characterDelete.sending || !canManageOwnProfile()) return;
+  const { id, ownerId, ownerName, own } = state.characterDelete;
+  if (!id || !ownerId || state.characterDelete.sending || !canManageProfileCharacters()) return;
   const epoch = state.epoch;
-  const userId = state.user.id;
   state.characterDelete.sending = true;
   setBusy(dom.characterDeleteConfirm, true, 'Удаляем…', 'Удалить навсегда');
   dom.characterDeleteClose.disabled = true;
@@ -4273,7 +4546,7 @@ async function onCharacterDeleteConfirm() {
     await api.deleteCharacter(id);
     if (epoch !== state.epoch) return;
     state.characterDelete.sending = false;
-    if (state.profile.active && state.profile.id === userId) {
+    if (state.profile.active && state.profile.id === ownerId) {
       state.profile.characters = state.profile.characters.filter((c) => c.id !== id);
       renderProfile();
     }
@@ -4281,7 +4554,7 @@ async function onCharacterDeleteConfirm() {
     dom.characterDeleteCancel.disabled = false;
     setBusy(dom.characterDeleteConfirm, false, 'Удаляем…', 'Удалить навсегда');
     closeCharacterDeleteDialog();
-    showToast('Персонаж удалён.');
+    showToast(own ? 'Персонаж удалён.' : `Персонаж удалён из галереи ${ownerName}.`);
   } catch (error) {
     if (epoch !== state.epoch) return;
     state.characterDelete.sending = false;

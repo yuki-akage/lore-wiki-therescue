@@ -50,6 +50,7 @@ const AUTH_SENTINELS = {
 const RPC_SENTINELS = {
   authentication_required: 'Сессия истекла. Войдите снова.',
   active_member_required: 'Аккаунт пока не активирован для этого действия. Обратитесь к администрации сообщества.',
+  admin_required: 'Создавать локации могут только администраторы сообщества.',
   invalid_post_body: 'Текст публикации не должен быть пустым и не может превышать 20 000 символов.',
   invalid_location_title: 'Название локации должно быть от 1 до 200 символов.',
   location_not_found: 'Локация не найдена. Возможно, её удалили. Обновите список локаций.',
@@ -140,6 +141,9 @@ export function humanizeError(error, context = 'generic') {
   if (RPC_SENTINELS[sentinel] || RPC_SENTINELS[messageKey] || RPC_SENTINELS[code]) {
     return RPC_SENTINELS[sentinel] || RPC_SENTINELS[messageKey] || RPC_SENTINELS[code];
   }
+  // Only admins may create locations; any plain 403 from create_location is
+  // therefore the same clear permission message, never raw server internals.
+  if (context === 'createLocation' && error.status === 403) return RPC_SENTINELS.admin_required;
   if (error.kind === 'network') return networkMessage(context);
   if (error.kind === 'timeout') return timeoutMessage(context);
   if (error.status === 429 || error.kind === 'rate_limit') return 'Слишком много запросов. Подождите немного и попробуйте снова.';
