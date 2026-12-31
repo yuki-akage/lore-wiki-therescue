@@ -106,6 +106,19 @@ export class RescueApi {
     return row ? { id: String(row.id), displayName: String(row.display_name || 'Участник'), username: row.username || null, createdAt: row.created_at || null } : null;
   }
 
+  /** Safe participant directory: active listed members with their published card count. */
+  async listMembers() {
+    const data = await this._request('/rest/v1/member_directory?select=id,display_name,username,created_at,character_count&order=created_at.asc,id.asc&limit=1000');
+    if (!Array.isArray(data)) throw new ApiError('unexpected members payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    return data.map((row) => ({
+      id: String(row.id),
+      displayName: String(row.display_name || 'Участник'),
+      username: row.username || null,
+      createdAt: row.created_at || null,
+      characterCount: Math.max(0, Number(row.character_count) || 0),
+    }));
+  }
+
   /** Published character cards, already ordered for a member's gallery. */
   async listCharacters(ownerId) {
     const id = encodeURIComponent(String(ownerId || ''));

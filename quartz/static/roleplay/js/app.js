@@ -52,6 +52,8 @@ const state = {
   profile: createProfileState(),
   myProfile: null,
   myProfileSeq: 0,
+  // Public member directory route (#/members/): real active listed profiles only.
+  directory: createDirectoryState(),
   profileDialog: { open: false, sending: false },
   characterDialog: {
     open: false, mode: 'create', id: null, existingAvatar: '', avatarData: null,
@@ -125,6 +127,19 @@ function createProfileState(overrides = {}) {
     username: null,
     createdAt: null,
     characters: [],
+    error: null,
+    ...overrides,
+  };
+}
+
+function createDirectoryState(overrides = {}) {
+  return {
+    active: false,
+    status: 'idle',
+    requestId: 0,
+    items: [],
+    loaded: false,
+    loading: false,
     error: null,
     ...overrides,
   };
@@ -234,6 +249,7 @@ function cacheStaticDom() {
     createCancel: $('create-cancel'),
     createSubmit: $('create-submit'),
     profileView: $('profile-view'),
+    membersView: $('members-view'),
     profileDialog: $('profile-dialog'),
     profileForm: $('profile-form'),
     profileFormError: $('profile-form-error'),
@@ -332,6 +348,7 @@ function bindStaticEvents() {
   // Public profile, own profile editor and character cards
   dom.userChip.addEventListener('click', onUserChipClick);
   dom.profileView.addEventListener('click', onProfileClick);
+  dom.membersView.addEventListener('click', onMembersClick);
   dom.profileForm.addEventListener('submit', onProfileSubmit);
   dom.profileForm.addEventListener('input', onProfileFormInput);
   dom.profileDialogClose.addEventListener('click', closeProfileDialog);
@@ -861,6 +878,7 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   state.composers = new Map();
   state.reply = { activePostId: null, drafts: new Map() };
   state.profile = createProfileState();
+  state.directory = createDirectoryState();
   state.myProfile = null;
   state.myProfileSeq = 0;
   state.profileDialog = { open: false, sending: false };
@@ -876,6 +894,10 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   if (dom.profileView) {
     clear(dom.profileView);
     dom.profileView.hidden = true;
+  }
+  if (dom.membersView) {
+    clear(dom.membersView);
+    dom.membersView.hidden = true;
   }
   state.ui.renderedFeedLocation = null;
   state.ui.catalogOpen = false;
@@ -958,6 +980,7 @@ function enterApp(user) {
   // background: the profile route owns the main column until the user leaves.
   const route = parseHashRoute(location.hash);
   if (route.view === 'profile') openProfile(route.handle);
+  else if (route.view === 'members') openMembersDirectory();
   else startPolling();
   loadInitialLocations();
   loadMyProfile();
@@ -1057,7 +1080,12 @@ function routeAfterInitialLoad() {
     if (!state.profile.active || state.profile.handle !== route.handle) openProfile(route.handle);
     return;
   }
+  if (route.view === 'members') {
+    if (!state.directory.active) openMembersDirectory();
+    return;
+  }
   if (state.profile.active) closeProfileView();
+  if (state.directory.active) closeDirectoryView();
   if (route.view === 'location') {
     // Accepts canonical UUID, #/location/<legacy_topic_id> and #/vk/<legacy_topic_id>.
     const resolved = resolveLocationTarget(route, state.locations.items);
@@ -1090,6 +1118,10 @@ function handleRouteChange() {
     if (!state.profile.active || state.profile.handle !== route.handle) openProfile(route.handle);
     return;
   }
+  if (route.view === 'members') {
+    if (!state.directory.active) openMembersDirectory();
+    return;
+  }
   if (!state.locations.loaded) {
     // A profile deep link can be shown before the catalog finishes loading;
     // leaving it early returns to the ordinary loading state with no residue.
@@ -1097,9 +1129,14 @@ function handleRouteChange() {
       closeProfileView();
       syncMainState();
     }
+    if (state.directory.active) {
+      closeDirectoryView();
+      syncMainState();
+    }
     return;
   }
   if (state.profile.active) closeProfileView();
+  if (state.directory.active) closeDirectoryView();
   if (route.view === 'location') {
     const resolved = resolveLocationTarget(route, state.locations.items);
     if (resolved) {
@@ -1141,10 +1178,24 @@ function syncMainState() {
     dom.mainError.hidden = true;
     dom.mainEmpty.hidden = true;
     dom.mainMissing.hidden = true;
+    if (dom.membersView) dom.membersView.hidden = true;
     if (dom.profileView) dom.profileView.hidden = false;
     return;
   }
+  if (state.user && state.directory.active) {
+    // The member directory also owns the whole main column: the profile,
+    // selected location and every catalog/feed state stay hidden.
+    dom.locationView.hidden = true;
+    dom.mainLoading.hidden = true;
+    dom.mainError.hidden = true;
+    dom.mainEmpty.hidden = true;
+    dom.mainMissing.hidden = true;
+    if (dom.profileView) dom.profileView.hidden = true;
+    if (dom.membersView) dom.membersView.hidden = false;
+    return;
+  }
   if (dom.profileView) dom.profileView.hidden = true;
+  if (dom.membersView) dom.membersView.hidden = true;
   const loaded = state.locations.loaded;
   const items = state.locations.items;
   const hasSelected = Boolean(state.selectedId && items.some((loc) => loc.id === state.selectedId));
@@ -1300,6 +1351,7 @@ function activateLocation(id, { fromRoute = true } = {}) {
   const loc = getLocation(id);
   if (!loc) return;
   if (state.profile.active) closeProfileView();
+  if (state.directory.active) closeDirectoryView();
   if (state.user && pollTimer === null) startPolling();
   const changed = state.selectedId !== id;
   state.selectedId = id;
@@ -2636,6 +2688,7 @@ function openProfile(handle) {
   if (!state.user) return;
   const clean = String(handle ?? '').trim().slice(0, 80);
   if (!clean) return;
+  if (state.directory.active) closeDirectoryView();
   stopPolling();
   state.selectedId = null;
   state.reply.activePostId = null;
@@ -2714,6 +2767,229 @@ function closeProfileView() {
     clear(dom.profileView);
     dom.profileView.hidden = true;
   }
+}
+
+/* ========================================================================== */
+/* Public member directory (#/members/)                                       */
+/* ========================================================================== */
+
+function normalizeDirectoryMembers(rows) {
+  const out = [];
+  const seen = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object') continue;
+    const id = row.id === null || row.id === undefined ? '' : String(row.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = singleLine(row.displayName ?? '');
+    const rawUsername = row.username === null || row.username === undefined ? '' : singleLine(row.username).replace(/^@+/, '');
+    const count = Math.max(0, Math.floor(Number(row.characterCount) || 0));
+    out.push({
+      id,
+      displayName: name || 'Участник',
+      username: rawUsername || null,
+      createdAt: row.createdAt || null,
+      characterCount: count,
+    });
+  }
+  return out;
+}
+
+function membersCountWord(n) {
+  return pluralRu(Math.max(0, Number(n) || 0), ['участник', 'участника', 'участников']);
+}
+
+function membersLabel(n) {
+  const count = Math.max(0, Number(n) || 0);
+  return `${formatInt(count)} ${membersCountWord(count)}`;
+}
+
+function openMembersDirectory() {
+  if (!state.user) return;
+  if (state.profile.active) closeProfileView();
+  stopPolling();
+  state.selectedId = null;
+  state.reply.activePostId = null;
+  if (state.ui.catalogOpen) closeCatalog();
+  const requestId = (state.directory.requestId || 0) + 1;
+  state.directory = createDirectoryState({ active: true, status: 'loading', requestId, loading: true });
+  if (state.locations.loading || state.locations.loaded) renderCatalog();
+  syncMainState();
+  renderMembersDirectory();
+  window.scrollTo(0, 0);
+  void loadMembersDirectory(requestId, state.epoch);
+}
+
+function closeDirectoryView() {
+  const nextRequestId = (state.directory?.requestId || 0) + 1;
+  state.directory = createDirectoryState({ requestId: nextRequestId });
+  if (dom.membersView) {
+    clear(dom.membersView);
+    dom.membersView.hidden = true;
+  }
+}
+
+async function loadMembersDirectory(requestId, epoch) {
+  const isCurrent = () => epoch === state.epoch && state.directory.active && state.directory.requestId === requestId;
+  try {
+    const rows = await api.listMembers();
+    if (!isCurrent()) return;
+    state.directory.items = normalizeDirectoryMembers(rows);
+    state.directory.loaded = true;
+    state.directory.loading = false;
+    state.directory.error = null;
+    state.directory.status = 'ready';
+    renderMembersDirectory();
+    syncMainState();
+  } catch (error) {
+    if (!isCurrent()) return;
+    if (isSessionError(error)) { await handleSessionExpired(); return; }
+    state.directory.loading = false;
+    state.directory.status = 'error';
+    state.directory.error = humanizeError(error, 'generic');
+    renderMembersDirectory();
+    syncMainState();
+  }
+}
+
+function buildMembersHero(count) {
+  const hasCount = typeof count === 'number' && Number.isFinite(count);
+  const safeCount = hasCount ? Math.max(0, Math.floor(count)) : 0;
+  const counter = hasCount
+    ? el('div', { class: 'members-hero__counter', 'aria-label': `${membersLabel(safeCount)} в каталоге сообщества` },
+      el('strong', { class: 'members-hero__count-number', id: 'members-count' }, formatInt(safeCount)),
+      el('span', { class: 'members-hero__count-label', id: 'members-count-label' }, membersCountWord(safeCount)))
+    : null;
+  return el('section', {
+    class: `members-hero${hasCount ? '' : ' members-hero--plain'}`,
+    id: 'members-hero',
+    'aria-labelledby': 'members-title',
+  },
+    el('img', { class: 'members-hero__watermark', src: 'assets/brand/rose-symbol.svg', alt: '', 'aria-hidden': 'true', width: '280', height: '280' }),
+    el('div', { class: 'members-hero__inner' },
+      el('span', { class: 'members-hero__emblem', 'aria-hidden': 'true' }, icon('users')),
+      el('div', { class: 'members-hero__copy' },
+        el('p', { class: 'members-hero__eyebrow' }, 'Сообщество The Rescue'),
+        el('h1', { class: 'members-hero__title', id: 'members-title', tabindex: '-1' }, 'Участники'),
+        el('p', { class: 'members-hero__lead' }, 'Зарегистрированные участники сообщества и их публичные страницы. Загляните в галереи персонажей.'),
+      ),
+      counter,
+    ),
+  );
+}
+
+function buildMembersMessage({ iconName = 'users', error = false, title, text, retry = false, home = false }) {
+  const actions = el('div', { class: 'members-state__actions' });
+  if (retry) {
+    actions.appendChild(el('button', {
+      type: 'button', class: 'btn btn-primary', id: 'members-retry-btn', 'data-action': 'members-retry',
+    }, icon('refresh'), 'Повторить'));
+  }
+  if (home) {
+    actions.appendChild(el('a', { class: 'btn btn-outline', href: '#/' }, icon('pin'), 'К локациям'));
+  }
+  return el('div', { class: `main-state members-state${error ? ' members-state--error' : ''}`, role: error ? 'alert' : 'status' },
+    el('div', { class: `main-state__ornament${error ? ' main-state__ornament--error' : ''}` }, icon(iconName)),
+    el('h2', { class: 'main-state__title' }, title),
+    el('p', { class: 'main-state__text' }, text),
+    actions.childNodes.length > 0 ? actions : null,
+  );
+}
+
+function memberMonogram(name) {
+  const text = singleLine(name);
+  if (!text) return '?';
+  const initial = initialOf(text);
+  return initial && initial !== '•' ? initial : '?';
+}
+
+function buildMemberCard(member) {
+  const name = member.displayName || 'Участник';
+  const username = member.username || null;
+  const handle = username || member.id;
+  const joined = formatMemberDate(member.createdAt);
+  return el('li', { class: 'members-grid__item' },
+    el('a', {
+      class: 'member-card',
+      href: `#/profile/${encodeURIComponent(handle)}`,
+      'data-member-id': member.id,
+    },
+      el('span', {
+        class: 'avatar member-card__avatar',
+        'aria-hidden': 'true',
+        'data-tone': String(toneFor(member.id || name)),
+      }, memberMonogram(member.displayName)),
+      el('span', { class: 'member-card__body' },
+        el('span', { class: 'member-card__name' }, name),
+        el('span', {
+          class: `member-card__username${username ? '' : ' member-card__username--empty'}`,
+        }, username ? `@${username}` : 'без публичного ника'),
+        joined ? el('span', { class: 'member-card__joined' }, `В сообществе с ${joined}`) : null,
+        el('span', { class: 'member-card__foot' },
+          el('span', { class: 'member-card__stat' }, icon('quill'), charactersLabel(member.characterCount)),
+          el('span', { class: 'member-card__arrow', 'aria-hidden': 'true' }, '→'),
+        ),
+      ),
+    ),
+  );
+}
+
+function renderMembersDirectory() {
+  const container = dom.membersView;
+  if (!container) return;
+  clear(container);
+  const d = state.directory;
+  if (!state.user || !d.active) {
+    container.hidden = true;
+    return;
+  }
+  container.hidden = false;
+  document.title = 'Участники — The Rescue';
+  if (d.status === 'ready') {
+    container.appendChild(buildMembersHero(d.items.length));
+    if (d.items.length === 0) {
+      container.appendChild(buildMembersMessage({
+        iconName: 'users',
+        title: 'В каталоге участников пока пусто',
+        text: 'Здесь появятся зарегистрированные участники сообщества.',
+        home: true,
+      }));
+      return;
+    }
+    const list = el('ul', {
+      class: 'members-grid',
+      id: 'members-grid',
+      'aria-label': `Участники сообщества: ${membersLabel(d.items.length)}`,
+    });
+    for (const member of d.items) list.appendChild(buildMemberCard(member));
+    container.appendChild(list);
+    return;
+  }
+  if (d.status === 'error') {
+    container.appendChild(buildMembersHero(null));
+    container.appendChild(buildMembersMessage({
+      iconName: 'alert',
+      error: true,
+      title: 'Не удалось загрузить участников',
+      text: d.error || 'Проверьте подключение к интернету и попробуйте ещё раз.',
+      retry: true,
+      home: true,
+    }));
+    return;
+  }
+  container.appendChild(buildMembersHero(null));
+  container.appendChild(el('p', { class: 'members-loading', role: 'status', 'aria-live': 'polite' },
+    el('span', { class: 'spinner spinner--oxblood', 'aria-hidden': 'true' }),
+    el('span', null, 'Загружаем участников…')));
+  const skeleton = el('ul', { class: 'members-grid members-grid--loading', 'aria-hidden': 'true' });
+  for (let i = 0; i < 6; i += 1) skeleton.appendChild(el('li', { class: 'member-skeleton' }));
+  container.appendChild(skeleton);
+}
+
+function onMembersClick(event) {
+  const target = event.target.closest('[data-action]');
+  if (!target || !dom.membersView.contains(target)) return;
+  if (target.dataset.action === 'members-retry') openMembersDirectory();
 }
 
 function formatMemberDate(value) {
@@ -2874,6 +3150,12 @@ function renderProfile() {
     return;
   }
   container.hidden = false;
+  container.appendChild(el('a', {
+    class: 'profile-back-link',
+    id: 'profile-back-members',
+    href: '#/members/',
+    'aria-label': 'Назад к участникам сообщества',
+  }, icon('users'), el('span', null, 'Назад к участникам')));
   if (p.status === 'ready') {
     const displayName = p.displayName || 'Участник';
     document.title = `${displayName} — The Rescue`;
