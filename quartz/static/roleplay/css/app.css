@@ -6557,3 +6557,268 @@ button.user-chip:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .location-item__cover img { transition: none; }
 }
+
+/* ==========================================================================
+   Release 1.8.0: admin character management + optional location cover
+   ========================================================================== */
+
+.profile-hero__role-badge {
+  border-color: rgba(240, 207, 153, 0.56);
+  background: linear-gradient(135deg, rgba(179, 134, 74, 0.36), rgba(106, 22, 38, 0.44));
+  color: #fff1d6;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+}
+
+.profile-hero__role-badge .icon {
+  color: #f2d49a;
+}
+
+.profile-admin-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  margin: 0 2px 22px;
+  padding: 14px 16px;
+  border: 1px solid rgba(179, 134, 74, 0.48);
+  border-radius: 16px;
+  background: linear-gradient(135deg, #fffaf1 0%, #fbf1df 58%, #f5e3ca 100%);
+  box-shadow: 0 8px 22px rgba(75, 40, 24, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+
+.profile-admin-bar__copy {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.profile-admin-bar__title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 3px;
+  color: var(--oxblood);
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0.035em;
+  text-transform: uppercase;
+}
+
+.profile-admin-bar__title .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--gold-deep);
+}
+
+.profile-admin-bar__note {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.profile-admin-bar .btn {
+  flex: none;
+  min-height: 44px;
+}
+
+/* Custom location cover picker in the create dialog: ivory paper, oxblood
+   ink and antique gold framing around a 16:10 landscape preview. */
+#create-dialog .dialog__panel {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.create-cover-field {
+  margin-bottom: 16px;
+}
+
+.cover-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 236px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  margin-top: 8px;
+}
+
+.cover-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border: 1px dashed rgba(179, 134, 74, 0.58);
+  border-radius: 16px;
+  background: linear-gradient(160deg, #fff8ec 0%, #f7ead8 48%, #efdcc3 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.62), 0 10px 24px rgba(75, 40, 24, 0.1);
+}
+
+.cover-preview[data-state='ready'] {
+  border-style: solid;
+  border-color: rgba(179, 134, 74, 0.72);
+  background: #2a111d;
+}
+
+.cover-preview__img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+.cover-preview[data-state='ready']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(135deg, rgba(106, 22, 38, 0.16), transparent 42%, rgba(179, 134, 74, 0.16));
+  box-shadow: inset 0 0 0 1px rgba(255, 240, 215, 0.26), inset 0 0 0 4px rgba(106, 22, 38, 0.2), inset 0 -38px 44px rgba(42, 10, 19, 0.24);
+}
+
+.cover-preview__placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 12px;
+  color: #7e6044;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.cover-preview__placeholder .icon {
+  width: 32px;
+  height: 32px;
+  color: #a17c4d;
+  opacity: 0.86;
+}
+
+.cover-preview__placeholder small {
+  color: #94745c;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.cover-preview__loading {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  background: rgba(56, 18, 26, 0.72);
+  color: #fff3dc;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.cover-picker__controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.cover-picker__pick {
+  position: relative;
+  min-height: 40px;
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cover-picker__pick:focus-within {
+  outline: 2px solid var(--oxblood);
+  outline-offset: 2px;
+}
+
+.cover-picker__pick.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cover-picker__pick .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.cover-picker__remove {
+  min-height: 36px;
+  margin: 0;
+  padding: 7px 12px;
+  color: var(--oxblood);
+  font-size: 13px;
+}
+
+.cover-picker__remove:hover:not(:disabled) {
+  background: rgba(106, 22, 38, 0.07);
+}
+
+.cover-picker__hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.cover-picker__controls .field__error {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+@media (max-width: 600px) {
+  .cover-picker {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .cover-preview {
+    max-width: 100%;
+  }
+
+  .cover-picker__controls {
+    align-items: stretch;
+  }
+
+  .cover-picker__pick,
+  .cover-picker__remove {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .profile-admin-bar {
+    align-items: stretch;
+    padding: 13px 14px;
+  }
+
+  .profile-admin-bar .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
