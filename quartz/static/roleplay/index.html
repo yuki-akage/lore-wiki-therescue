@@ -584,6 +584,74 @@
     </div>
   </dialog>
 
+  <!-- ===================================================================== -->
+  <!-- Edit an own community post or reply                                   -->
+  <!-- ===================================================================== -->
+  <dialog id="post-edit-dialog" class="dialog dialog--post-edit" aria-labelledby="post-edit-title" aria-describedby="post-edit-intro">
+    <div class="dialog__panel">
+      <div class="dialog__head">
+        <div>
+          <p class="eyebrow" id="post-edit-eyebrow">Ваша публикация</p>
+          <h2 id="post-edit-title" class="dialog__title">Редактировать публикацию</h2>
+        </div>
+        <button type="button" class="icon-btn dialog__close" id="post-edit-close" aria-label="Закрыть окно">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <p id="post-edit-intro" class="dialog__intro">Изменения сразу появятся в ленте, а публикация будет отмечена пометкой «изменено». Автор и дата публикации сохранятся.</p>
+      <form id="post-edit-form" class="dialog__form" novalidate>
+        <div id="post-edit-form-error" class="form-error" role="alert" hidden></div>
+        <div class="field">
+          <div class="field__row">
+            <label class="field__label" for="post-edit-input" id="post-edit-label">Текст публикации</label>
+            <span class="field__count" id="post-edit-count" aria-hidden="true">0 / 20 000</span>
+          </div>
+          <textarea class="input textarea post-edit__input" id="post-edit-input" name="body" rows="8" maxlength="20000" required aria-describedby="post-edit-intro post-edit-hint post-edit-count post-edit-error post-edit-form-error"></textarea>
+          <p class="field__hint" id="post-edit-hint">От 1 до 20 000 символов. Пробелы в начале и в конце текста не сохраняются.</p>
+          <p class="field__error" id="post-edit-error" role="alert" hidden></p>
+        </div>
+        <div class="dialog__actions">
+          <button type="button" class="btn btn-ghost" id="post-edit-cancel">Отмена</button>
+          <button type="submit" class="btn btn-primary" id="post-edit-save">
+            <span class="spinner spinner--btn" aria-hidden="true"></span>
+            <svg class="icon icon--idle" aria-hidden="true"><use href="#i-check"/></svg>
+            <span data-btn-label>Сохранить</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- ===================================================================== -->
+  <!-- Confirmed post/reply deletion (own or moderation)                     -->
+  <!-- ===================================================================== -->
+  <dialog id="post-delete-dialog" class="dialog dialog--confirm dialog--post-delete" aria-labelledby="post-delete-title" aria-describedby="post-delete-author post-delete-snippet post-delete-text">
+    <div class="dialog__panel">
+      <div class="dialog__head">
+        <div>
+          <p class="eyebrow" id="post-delete-eyebrow">Подтверждение</p>
+          <h2 id="post-delete-title" class="dialog__title">Удалить публикацию?</h2>
+        </div>
+        <button type="button" class="icon-btn dialog__close" id="post-delete-close" aria-label="Закрыть окно">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <div class="post-delete__preview" id="post-delete-preview">
+        <span class="post-delete__author" id="post-delete-author"></span>
+        <p class="post-delete__snippet" id="post-delete-snippet"></p>
+      </div>
+      <p class="dialog__intro" id="post-delete-text"></p>
+      <div id="post-delete-error" class="form-error" role="alert" hidden></div>
+      <div class="dialog__actions">
+        <button type="button" class="btn btn-ghost" id="post-delete-cancel">Оставить</button>
+        <button type="button" class="btn btn-danger" id="post-delete-confirm">
+          <span class="spinner spinner--btn" aria-hidden="true"></span>
+          <span data-btn-label>Удалить публикацию</span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toasts" class="toasts" role="status" aria-live="polite" aria-atomic="true"></div>
 </body>
 </html>
