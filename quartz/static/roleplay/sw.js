@@ -6,10 +6,10 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-// v13 adds light/dark themes: the synchronous theme-init.js bootstrap, the
-// accessible sun/moon toggles and a designed midnight-aubergine palette.
+// v15 adds editable profile photos (square WebP avatars in every participant
+// circle, monogram fallback) on top of v14 member moderation and v13 themes.
 // The version bump refreshes every cached asset so offline starts use it too.
-const CACHE = 'the-rescue-shell-v13';
+const CACHE = 'the-rescue-shell-v15';
 
 const SHELL = [
   './index.html',

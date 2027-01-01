@@ -49,6 +49,9 @@
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M4 17l5-4.5 4 3.5 3-2.5 4 3.5"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.3A8.7 8.7 0 0 1 9.7 3.5a8.7 8.7 0 1 0 10.8 10.8z"/><path d="M17.4 4.2v2.8M16 5.6h2.8"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.35 5.35l1.55 1.55M17.1 17.1l1.55 1.55M18.65 5.35L17.1 6.9M6.9 17.1l-1.55 1.55"/></symbol>
+    <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M5.8 5.8l12.4 12.4"/></symbol>
+    <symbol id="i-door" viewBox="0 0 24 24"><path d="M4 21h16"/><path d="M6 21V5.5A1.5 1.5 0 0 1 7.5 4h8A1.5 1.5 0 0 1 17 5.5V21"/><path d="M13.5 12.5h.01"/><path d="M9 8.5h5"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5h3.2L8.8 6h6.4l1.6 2.5H20V19H4z"/><circle cx="12" cy="13.5" r="3.3"/></symbol>
   </svg>
 
   <a class="skip-link" href="#main-content">Перейти к содержимому</a>
@@ -166,6 +169,37 @@
         <p class="auth-card__foot">The Rescue — независимая ролевая платформа сообщества.</p>
       </div>
       <p class="auth-copy">© 2026 The Rescue · Ролевое сообщество</p>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- Membership gate: excluded / suspended accounts (migration 0009)       -->
+  <!-- ===================================================================== -->
+  <section id="moderation-view" class="auth moderation-view" hidden aria-labelledby="moderation-title">
+    <div class="auth-brand moderation-brand">
+      <button type="button" class="theme-toggle theme-toggle--auth icon-btn" id="moderation-theme-toggle" data-theme-toggle aria-label="Включить тёмную тему" title="Включить тёмную тему">
+        <svg class="icon theme-toggle__icon theme-toggle__icon--moon" aria-hidden="true" focusable="false"><use href="#i-moon"/></svg>
+        <svg class="icon theme-toggle__icon theme-toggle__icon--sun" aria-hidden="true" focusable="false"><use href="#i-sun"/></svg>
+      </button>
+      <img class="auth-brand__watermark" src="assets/brand/rose-symbol.svg" alt="" aria-hidden="true" width="760" height="760">
+      <div class="auth-brand__inner">
+        <div class="brand-lockup">
+          <img class="brand-lockup__mark" src="assets/brand/rose-mark.png" width="60" height="60" alt="">
+          <div class="brand-lockup__text">
+            <span class="brand-lockup__overline">Project</span>
+            <span class="brand-lockup__name">The Rescue</span>
+          </div>
+        </div>
+        <div id="moderation-brand-copy" class="moderation-brand__copy"></div>
+        <div class="auth-brand__motto" aria-hidden="true"><span></span><svg class="icon"><use href="#i-spark"/></svg><span></span></div>
+      </div>
+    </div>
+    <div class="auth-panel moderation-panel">
+      <div class="auth-card moderation-card" id="moderation-card">
+        <div id="moderation-content" class="moderation-content" aria-live="polite"></div>
+        <p class="auth-card__foot">The Rescue — независимая ролевая платформа сообщества.</p>
+      </div>
+      <p class="auth-copy">The Rescue · Доступ к сообществу</p>
     </div>
   </section>
 
@@ -666,6 +700,53 @@
       </div>
     </div>
   </dialog>
+
+  <!-- ===================================================================== -->
+  <!-- Admin member moderation confirmation (migration 0009)                 -->
+  <!-- ===================================================================== -->
+  <dialog id="member-moderation-dialog" class="dialog dialog--confirm dialog--moderation" aria-labelledby="member-moderation-title" aria-describedby="member-moderation-intro">
+    <div class="dialog__panel">
+      <div class="dialog__head">
+        <div>
+          <p class="eyebrow" id="member-moderation-eyebrow">Модерация участника</p>
+          <h2 id="member-moderation-title" class="dialog__title">Подтвердите действие</h2>
+        </div>
+        <button type="button" class="icon-btn dialog__close" id="member-moderation-close" aria-label="Закрыть окно">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <div class="moderation-target" aria-hidden="true">
+        <span class="avatar avatar--sm moderation-target__avatar" id="member-moderation-avatar" data-tone="1">?</span>
+        <div class="moderation-target__text">
+          <strong id="member-moderation-name"></strong>
+          <span id="member-moderation-username" class="moderation-target__username"></span>
+        </div>
+      </div>
+      <p class="dialog__intro" id="member-moderation-intro"></p>
+      <div class="moderation-dialog__warning" id="member-moderation-warning" role="note" hidden></div>
+      <form id="member-moderation-form" class="dialog__form" novalidate>
+        <div id="member-moderation-error" class="form-error" role="alert" hidden></div>
+        <div class="field moderation-dialog__reason-field">
+          <div class="field__row">
+            <label class="field__label" for="member-moderation-reason" id="member-moderation-reason-label">Комментарий для участника и журнала <span class="field__optional">необязательно</span></label>
+            <span class="field__count" id="member-moderation-reason-count" aria-hidden="true">0 / 500</span>
+          </div>
+          <textarea class="input textarea moderation-dialog__textarea" id="member-moderation-reason" name="reason" rows="3" maxlength="500" aria-describedby="member-moderation-reason-hint member-moderation-reason-count member-moderation-error"></textarea>
+          <p class="field__hint" id="member-moderation-reason-hint">До 500 символов. Оставьте поле пустым, чтобы не добавлять комментарий.</p>
+        </div>
+        <div class="dialog__actions">
+          <button type="button" class="btn btn-ghost" id="member-moderation-cancel">Отмена</button>
+          <button type="submit" class="btn btn-danger" id="member-moderation-confirm">
+            <span class="spinner spinner--btn" aria-hidden="true"></span>
+            <span data-btn-label>Подтвердить</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Own-profile photo picker: triggered by the avatar control on #/profile/ (own only). -->
+  <input type="file" id="profile-avatar-input" class="sr-only avatar-file-input" accept="image/jpeg,image/png,image/webp,image/gif" tabindex="-1" aria-hidden="true">
 
   <div id="toasts" class="toasts" role="status" aria-live="polite" aria-atomic="true"></div>
 </body>
