@@ -6,16 +6,17 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-// v12 restores the «Персонажи» link in the materials menu on top of v11's
-// post editing/deletion, community covers, admin character management,
-// notifications and welcome. The version bump refreshes every cached asset.
-const CACHE = 'the-rescue-shell-v12';
+// v13 adds light/dark themes: the synchronous theme-init.js bootstrap, the
+// accessible sun/moon toggles and a designed midnight-aubergine palette.
+// The version bump refreshes every cached asset so offline starts use it too.
+const CACHE = 'the-rescue-shell-v13';
 
 const SHELL = [
   './index.html',
   './manifest.webmanifest',
   './css/app.css',
   './css/fonts.css',
+  './js/theme-init.js',
   './js/config.js',
   './js/utils.js',
   './js/model.js',
