@@ -645,6 +645,9 @@ async function init() {
   if (EMBEDDED_MODE) {
     document.documentElement.dataset.embedded = 'app';
     dom.embeddedBar.hidden = false;
+    // Атлас — отдельный документ: передаём ему режим приложения для возврата.
+    const atlasLink = document.getElementById('open-atlas-btn');
+    if (atlasLink) atlasLink.setAttribute('href', './map/index.html?embedded=app');
     dom.installBtn.hidden = true;
     dom.installBtn.disabled = true;
   } else {
