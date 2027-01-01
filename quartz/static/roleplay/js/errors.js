@@ -66,6 +66,15 @@ const RPC_SENTINELS = {
   profile_protected_fields: 'Это действие недоступно.',
   immutable_post_fields: 'Это действие недоступно.',
   permission_denied: 'Недостаточно прав для этого действия.',
+  // Member moderation (migration 0009). Only friendly Russian copy is shown.
+  member_blacklisted: 'Участник находится в чёрном списке: доступ закрыт без возможности восстановления.',
+  cannot_moderate_self: 'Нельзя модерировать собственный профиль.',
+  cannot_moderate_admin: 'Нельзя модерировать администратора сообщества.',
+  member_not_found: 'Участник не найден. Возможно, профиль уже удалён.',
+  invalid_moderation_reason: 'Комментарий к действию слишком длинный. Сократите его до 500 символов.',
+  invalid_member_status: 'Это действие недоступно для текущего статуса участника.',
+  membership_not_active: 'Профиль сейчас неактивен. Вернитесь на платформу, чтобы продолжить.',
+  invalid_avatar: 'Не удалось сохранить аватар. Выберите другое изображение.',
 };
 
 const SESSION_CODES = new Set([

@@ -22,6 +22,22 @@ export function normalizeRole(value) {
   return PROFILE_ROLES.includes(role) ? role : 'member';
 }
 
+/** Profile photos are stored as optimized square WebP data URLs only. */
+export const AVATAR_DATA_PREFIX = 'data:image/webp;base64,';
+export const AVATAR_DATA_MAX_LENGTH = 300000;
+
+/**
+ * Accept only a strict, size-bounded, standard-base64 WebP data URL for an
+ * avatar. Anything else (external URL, script-ish data URL, oversized value,
+ * malformed base64) becomes null so the UI draws the monogram fallback.
+ */
+export function trustedAvatarData(value) {
+  if (typeof value !== 'string' || value.length > AVATAR_DATA_MAX_LENGTH || !value.startsWith(AVATAR_DATA_PREFIX)) return null;
+  const payload = value.slice(AVATAR_DATA_PREFIX.length);
+  if (!payload || payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return null;
+  return value;
+}
+
 function readCount(row, keys) {
   for (const key of keys) {
     const value = row[key];
@@ -146,7 +162,7 @@ export function normalizePost(row) {
     authorId: row.author_id ?? row.authorId ?? null,
     authorLabel,
     authorDisplay,
-    avatarUrl: row.avatar_url ?? row.avatarUrl ?? null,
+    avatarUrl: trustedAvatarData(row.avatar_url ?? row.avatarUrl ?? null),
     body: normalizeBody(row.body ?? row.content ?? ''),
     replyToId,
     replyTargetIds,
