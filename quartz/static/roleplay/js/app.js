@@ -11,7 +11,7 @@ import { RescueApi } from './api.js';
 import { humanizeError, isSessionError } from './errors.js';
 import {
   sortLocationsForCatalog, filterLocations, buildThreads, mergePosts,
-  parseHashRoute, buildLocationHash, createDraftStore, resolveLocationTarget, normalizeRole,
+  parseHashRoute, buildLocationHash, createDraftStore, resolveLocationTarget, normalizeRole, trustedAvatarData, AVATAR_DATA_PREFIX,
 } from './model.js';
 import {
   uuidv4, isUuid, formatTimestamp, formatClock, countLabel, initialOf, toneFor,
@@ -36,6 +36,10 @@ const EMBEDDED_MODE = isEmbeddedMode(window.location.search);
 const state = {
   epoch: 0,
   user: null,
+  avatar: { busy: false },
+  // Membership gate (migration 0009): every sign-in/restore path confirms the
+  // server-side status before any locations, profile or notifications load.
+  access: createAccessState(),
   selectedId: null,
   auth: {
     mode: 'signin',
@@ -55,6 +59,8 @@ const state = {
   myProfileSeq: 0,
   // Public member directory route (#/members/): real active listed profiles only.
   directory: createDirectoryState(),
+  // Admin-only moderation dialog (remove / blacklist / restore).
+  moderation: { open: false, mode: null, memberId: null, memberName: '', username: null, sending: false },
   // Brand greeting page (#/welcome): a quiet threshold before the world.
   welcome: createWelcomeState(),
   notifications: createNotificationsState(),
@@ -99,6 +105,12 @@ let highlightedNode = null;
 // dialog was closed, reopened for another post or reset by navigation/logout.
 let postEditSeq = 0;
 let postDeleteSeq = 0;
+// Monotonic token for the async membership gate: a stale check (e.g. a quick
+// logout/login) can never paint the workspace after a newer attempt started.
+let accessGateSeq = 0;
+// Own-avatar work is request-scoped: logout, profile navigation or a newer
+// pick supersedes an older canvas/RPC operation so it can never repaint stale UI.
+let avatarWorkSeq = 0;
 // Rows this session successfully deleted never come back from a stale poll
 // that was already in flight when delete_post committed.
 const deletedPostTombstones = new Set();
@@ -137,6 +149,11 @@ const AVATAR_WEBP_QUALITY = 0.82;
 const MAX_AVATAR_FILE_BYTES = 15 * 1024 * 1024;
 const MAX_AVATAR_SOURCE_SIDE = 12000;
 const MAX_AVATAR_DATA_LENGTH = 500000;
+const PROFILE_AVATAR_SIZE = 384;
+const PROFILE_AVATAR_WEBP_QUALITY = 0.8;
+const PROFILE_AVATAR_MAX_DATA_LENGTH = 300000;
+const PROFILE_AVATAR_FILE_TYPES = Object.freeze(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const PROFILE_AVATAR_FAILED = 'Не удалось сохранить аватар. Выберите другое изображение.';
 const COVER_WIDTH = 1200;
 const COVER_HEIGHT = 750;
 const COVER_WEBP_QUALITY = 0.78;
@@ -161,6 +178,7 @@ function createProfileState(overrides = {}) {
     username: null,
     createdAt: null,
     role: 'member',
+    avatarUrl: null,
     characters: [],
     error: null,
     ...overrides,
@@ -176,6 +194,23 @@ function createDirectoryState(overrides = {}) {
     loaded: false,
     loading: false,
     error: null,
+    moderated: [],
+    moderatedLoaded: false,
+    moderatedLoading: false,
+    moderatedError: null,
+    filter: 'active',
+    ...overrides,
+  };
+}
+
+function createAccessState(overrides = {}) {
+  return {
+    status: 'idle',
+    reason: null,
+    membership: null,
+    error: null,
+    loading: false,
+    returning: false,
     ...overrides,
   };
 }
@@ -309,8 +344,33 @@ function cacheStaticDom() {
     createCancel: $('create-cancel'),
     createSubmit: $('create-submit'),
     profileView: $('profile-view'),
+    profileAvatarInput: $('profile-avatar-input'),
     membersView: $('members-view'),
     welcomeView: $('welcome-view'),
+    moderationView: $('moderation-view'),
+    moderationCard: $('moderation-card'),
+    moderationBrandCopy: $('moderation-brand-copy'),
+    moderationContent: $('moderation-content'),
+    moderationLogoutBtn: null,
+    moderationReturnBtn: null,
+    moderationError: null,
+    memberModerationDialog: $('member-moderation-dialog'),
+    memberModerationForm: $('member-moderation-form'),
+    memberModerationEyebrow: $('member-moderation-eyebrow'),
+    memberModerationTitle: $('member-moderation-title'),
+    memberModerationAvatar: $('member-moderation-avatar'),
+    memberModerationName: $('member-moderation-name'),
+    memberModerationUsername: $('member-moderation-username'),
+    memberModerationIntro: $('member-moderation-intro'),
+    memberModerationWarning: $('member-moderation-warning'),
+    memberModerationError: $('member-moderation-error'),
+    memberModerationReason: $('member-moderation-reason'),
+    memberModerationReasonLabel: $('member-moderation-reason-label'),
+    memberModerationReasonHint: $('member-moderation-reason-hint'),
+    memberModerationReasonCount: $('member-moderation-reason-count'),
+    memberModerationClose: $('member-moderation-close'),
+    memberModerationCancel: $('member-moderation-cancel'),
+    memberModerationConfirm: $('member-moderation-confirm'),
     profileDialog: $('profile-dialog'),
     profileForm: $('profile-form'),
     profileFormError: $('profile-form-error'),
@@ -411,9 +471,10 @@ function bindStaticEvents() {
   dom.mainRetryBtn.addEventListener('click', loadInitialLocations);
   dom.newLocationBtn.addEventListener('click', openCreateDialog);
   dom.mainCreateBtn.addEventListener('click', openCreateDialog);
-  dom.mainMissingHomeBtn.addEventListener('click', goHome);
-  dom.logoutBtn.addEventListener('click', onLogoutClick);
-  dom.installBtn.addEventListener('click', onInstallClick);
+    dom.mainMissingHomeBtn.addEventListener('click', goHome);
+    dom.logoutBtn.addEventListener('click', onLogoutClick);
+    dom.moderationView.addEventListener('click', onModerationViewClick);
+    dom.installBtn.addEventListener('click', onInstallClick);
 
   // Create dialog
   dom.createForm.addEventListener('submit', onCreateSubmit);
@@ -438,13 +499,15 @@ function bindStaticEvents() {
 
   // Public profile, own profile editor and character cards
   dom.userChip.addEventListener('click', onUserChipClick);
-  dom.profileView.addEventListener('click', onProfileClick);
-  dom.membersView.addEventListener('click', onMembersClick);
+    dom.profileView.addEventListener('click', onProfileClick);
+    dom.membersView.addEventListener('click', onMembersClick);
+    dom.membersView.addEventListener('keydown', onMembersKeydown);
   dom.welcomeView?.addEventListener('click', (event) => {
     if (event.target.closest('#welcome-notifications')) state.pendingNotificationsScroll = true;
   });
   dom.profileForm.addEventListener('submit', onProfileSubmit);
   dom.profileForm.addEventListener('input', onProfileFormInput);
+  dom.profileAvatarInput?.addEventListener('change', onProfileAvatarChange);
   dom.profileDialogClose.addEventListener('click', closeProfileDialog);
   dom.profileCancel.addEventListener('click', closeProfileDialog);
   dom.profileDialog.addEventListener('cancel', (event) => {
@@ -513,9 +576,21 @@ function bindStaticEvents() {
   dom.postDeleteDialog.addEventListener('close', () => {
     if (state.postDelete.open && !state.postDelete.sending) resetPostDeleteDialog({ restoreFocus: false });
   });
-  dom.postDeleteDialog.addEventListener('click', (event) => {
-    if (event.target === dom.postDeleteDialog && !state.postDelete.sending) closePostDeleteDialog();
-  });
+    dom.postDeleteDialog.addEventListener('click', (event) => {
+      if (event.target === dom.postDeleteDialog && !state.postDelete.sending) closePostDeleteDialog();
+    });
+    // Admin member moderation dialog: Escape/backdrop only dismiss without sending.
+    dom.memberModerationForm.addEventListener('submit', onModerationSubmit);
+    dom.memberModerationReason.addEventListener('input', onModerationReasonInput);
+    dom.memberModerationClose.addEventListener('click', () => closeMemberModerationDialog());
+    dom.memberModerationCancel.addEventListener('click', () => closeMemberModerationDialog());
+    dom.memberModerationDialog.addEventListener('cancel', (event) => {
+      if (state.moderation.sending) { event.preventDefault(); return; }
+      closeMemberModerationDialog();
+    });
+    dom.memberModerationDialog.addEventListener('click', (event) => {
+      if (event.target === dom.memberModerationDialog && !state.moderation.sending) closeMemberModerationDialog();
+    });
 
   // Global
   window.addEventListener('hashchange', handleRouteChange);
@@ -601,14 +676,14 @@ async function init() {
   } catch {
     restored = null;
   }
-  if (restored) enterApp(restored);
-  else {
+  const entered = restored ? await enterApp(restored) : false;
+  if (!restored) {
     showAuthScreen();
     if (redirectOutcome.handled && redirectOutcome.status === 'error') {
       showAuthNotice(authRedirectNotice(redirectOutcome.reason), 'warning');
     }
   }
-  if (restored && redirectOutcome.handled && redirectOutcome.status === 'signed_in') {
+  if (entered && restored && redirectOutcome.handled && redirectOutcome.status === 'signed_in') {
     if (redirectOutcome.flow === 'recovery') {
       openRecoveryDialog();
       showToast('Ссылка подтверждена. Осталось придумать новый пароль.');
@@ -621,6 +696,7 @@ async function init() {
 function showAuthScreen() {
   dom.boot.hidden = true;
   dom.appView.hidden = true;
+  if (dom.moderationView) dom.moderationView.hidden = true;
   dom.authView.hidden = false;
   document.title = 'The Rescue — вход в сообщество';
 }
@@ -814,14 +890,14 @@ async function onAuthSubmit(event) {
       const user = await auth.signInWithPassword({ email: data.email, password: data.password });
       dom.authPassword.value = '';
       setAuthBusy(false);
-      enterApp(user);
+      await enterApp(user);
       return;
     }
     const result = await auth.signUp({ email: data.email, password: data.password, displayName: data.name });
     if (!result.requiresEmailConfirmation && result.user) {
       dom.authPassword.value = '';
       setAuthBusy(false);
-      enterApp(result.user);
+      await enterApp(result.user);
       return;
     }
     // No session was issued: never pretend the user is logged in.
@@ -1020,6 +1096,10 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   optimisticNotificationReads.clear();
   optimisticAllNotificationsReadAt = null;
   state.user = null;
+  avatarWorkSeq += 1;
+  state.avatar = { busy: false };
+  state.access = createAccessState();
+  state.moderation = { open: false, mode: null, memberId: null, memberName: '', username: null, sending: false };
   state.selectedId = null;
   state.locations = { items: [], loaded: false, loading: false, error: null, search: '' };
   state.feeds = new Map();
@@ -1048,7 +1128,7 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   postEditSeq += 1;
   postDeleteSeq += 1;
   deletedPostTombstones.clear();
-  for (const dialog of [dom.profileDialog, dom.characterDialog, dom.characterDeleteDialog, dom.postEditDialog, dom.postDeleteDialog]) {
+  for (const dialog of [dom.profileDialog, dom.characterDialog, dom.characterDeleteDialog, dom.postEditDialog, dom.postDeleteDialog, dom.memberModerationDialog]) {
     if (dialog && dialog.open) { try { dialog.close(); } catch { /* ignore */ } }
   }
   if (dom.profileView) {
@@ -1132,15 +1212,93 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   syncMainState();
 }
 
-function enterApp(user) {
+const ACCESS_CHECK_FAILED_NOTICE = 'Не удалось проверить доступ к платформе. Попробуйте войти снова.';
+const MODERATION_COPY = Object.freeze({
+  left: {
+    kicker: 'Доступ приостановлен',
+    brandTitle: 'Ваша история ещё не окончена.',
+    brandLead: 'Профиль и персонажи сохранены. Вы можете вернуться, когда будете готовы.',
+    icon: 'door',
+    eyebrow: 'Доступ приостановлен',
+    title: 'Участие в проекте приостановлено',
+    documentTitle: 'Участие приостановлено — The Rescue',
+  },
+  blocked: {
+    kicker: 'Чёрный список',
+    brandTitle: 'Вход закрыт.',
+    brandLead: 'Доступ к сообществу ограничен навсегда.',
+    icon: 'ban',
+    eyebrow: 'Чёрный список',
+    title: 'Доступ к платформе закрыт',
+    documentTitle: 'Доступ закрыт — The Rescue',
+  },
+  pending: {
+    kicker: 'Доступ ограничен',
+    brandTitle: 'Требуется проверка.',
+    brandLead: 'Доступ к сообществу откроется после подтверждения профиля.',
+    icon: 'alert',
+    eyebrow: 'Ожидает подтверждения',
+    title: 'Доступ к платформе пока недоступен',
+    documentTitle: 'Доступ ограничен — The Rescue',
+  },
+  unknown: {
+    kicker: 'Доступ ограничен',
+    brandTitle: 'Требуется проверка.',
+    brandLead: 'Войти в сообщество сейчас нельзя.',
+    icon: 'alert',
+    eyebrow: 'Доступ ограничен',
+    title: 'Доступ к платформе пока недоступен',
+    documentTitle: 'Доступ ограничен — The Rescue',
+  },
+});
+
+/**
+ * The single entry into the workspace. Every path (cold restore, password
+ * sign-in, immediate signup session, auth redirect and self-return) awaits the
+ * server-side membership check first. Nothing from the active UI is painted
+ * or loaded for a non-active member; RPC failures fail closed to auth.
+ * Resolves true only when the normal workspace was entered.
+ */
+async function enterApp(user) {
+  if (!user) { showAuthScreen(); return false; }
+  const seq = ++accessGateSeq;
   resetWorkspace({ clearDrafts: false });
+  state.access = createAccessState({ status: 'checking', loading: true });
+  let membership = null;
+  try {
+    membership = await api.getMyMembership();
+  } catch (error) {
+    membership = null;
+  }
+  if (seq !== accessGateSeq) return false;
+  if (!membership) {
+    // Fail closed. The signed-in user never sees locations, profile,
+    // notifications or any cached active workspace when the gate is unknown.
+    accessGateSeq += 1;
+    let pending = null;
+    try { pending = auth.signOut(); } catch { pending = null; }
+    resetWorkspace({ clearDrafts: true });
+    try { history.replaceState(null, '', `${location.pathname}${location.search}`); } catch { /* ignore */ }
+    setAuthMode('signin', { preserveEmail: false });
+    showAuthNotice(ACCESS_CHECK_FAILED_NOTICE, 'warning');
+    showAuthScreen();
+    if (pending) { try { await pending; } catch { /* local session already cleared */ } }
+    return false;
+  }
+  if (membership.status !== 'active') {
+    state.user = user;
+    showModerationScreen(membership);
+    return false;
+  }
+  state.access = createAccessState({ status: 'active', membership, loading: false });
   state.user = user;
   dom.boot.hidden = true;
   dom.authView.hidden = true;
+  dom.moderationView.hidden = true;
   dom.appView.hidden = false;
   dom.userName.textContent = user.displayName;
-  dom.userAvatar.textContent = initialOf(user.displayName);
   dom.userAvatar.dataset.tone = String(toneFor(user.id || user.displayName));
+  state.user.avatarUrl = renderAvatar(dom.userAvatar, user.displayName, user.avatarUrl);
   updateUserChip();
   dom.installBtn.hidden = EMBEDDED_MODE || !deferredInstallPrompt;
   document.title = 'The Rescue — локации';
@@ -1160,10 +1318,219 @@ function enterApp(user) {
   loadMyProfile();
   void loadNotifications();
   startNotificationsPolling();
+  return true;
+}
+
+/* ========================================================================== */
+/* Membership gate: excluded-account screen (left / blocked / pending)       */
+/* ========================================================================== */
+
+function moderationReasonBlock(reason) {
+  if (!reason) return null;
+  return el('div', { class: 'moderation-reason', role: 'note', 'aria-label': 'Комментарий администрации' },
+    el('p', { class: 'moderation-reason__label' }, icon('quill'), el('span', null, 'Комментарий администрации')),
+    el('p', { class: 'moderation-reason__text' }, reason),
+  );
+}
+
+function renderModerationBrand(copy) {
+  if (!dom.moderationBrandCopy) return;
+  clear(dom.moderationBrandCopy);
+  dom.moderationBrandCopy.appendChild(el('p', { class: 'auth-brand__kicker moderation-brand__kicker' }, copy.kicker));
+  dom.moderationBrandCopy.appendChild(el('p', { class: 'auth-brand__title moderation-brand__title' }, copy.brandTitle));
+  dom.moderationBrandCopy.appendChild(el('p', { class: 'auth-brand__lead moderation-brand__lead' }, copy.brandLead));
+}
+
+function moderationHeading(copy, variant) {
+  return [
+    el('div', { class: `moderation-emblem moderation-emblem--${variant}`, 'aria-hidden': 'true' }, icon(copy.icon)),
+    el('p', { class: 'eyebrow moderation-eyebrow' }, copy.eyebrow),
+    el('h1', { class: 'auth-card__title moderation-title', id: 'moderation-title', tabindex: '-1' }, copy.title),
+  ];
+}
+
+function moderationLogoutButton(variant) {
+  return el('button', {
+    type: 'button',
+    class: `btn ${variant === 'blocked' ? 'btn-primary' : 'btn-outline'} btn-lg btn-block moderation-logout`,
+    id: 'moderation-logout-btn',
+    'data-action': 'moderation-logout',
+  }, icon('logout'), el('span', { 'data-btn-label': '' }, 'Выйти из аккаунта'));
+}
+
+/** Build the status-specific excluded screen. Only own membership data is shown. */
+function renderModerationScreen() {
+  const content = dom.moderationContent;
+  if (!content) return;
+  const access = state.access;
+  const status = ['left', 'blocked', 'pending'].includes(access.status) ? access.status : 'unknown';
+  const copy = MODERATION_COPY[status];
+  const membership = access.membership || {};
+  dom.moderationView.dataset.access = status;
+  dom.moderationView.className = `auth moderation-view moderation-view--${status}`;
+  renderModerationBrand(copy);
+  clear(content);
+  dom.moderationReturnBtn = null;
+  dom.moderationError = null;
+  dom.moderationLogoutBtn = null;
+  for (const part of moderationHeading(copy, status)) content.appendChild(part);
+  const actions = el('div', { class: 'moderation-actions' });
+
+  if (status === 'left') {
+    content.appendChild(el('p', { class: 'auth-card__sub moderation-lead' },
+      'Ваш профиль снят с платформы и скрыт из каталога участников. Персонажи и публикации сохранены — они снова появятся, когда вы вернётесь.'));
+    content.appendChild(el('p', { class: 'moderation-text' },
+      'Доступ к локациям и общению приостановлен. Вы можете вернуться на платформу самостоятельно — профиль не удалён.'));
+    content.appendChild(moderationReasonBlock(membership.reason));
+    const error = el('div', { class: 'form-error moderation-error', id: 'moderation-error', role: 'alert', tabindex: '-1' }, access.error || '');
+    error.hidden = !access.error;
+    dom.moderationError = error;
+    content.appendChild(error);
+    const returning = Boolean(access.returning);
+    if (membership.canReturn === true) {
+      const returnButton = el('button', {
+        type: 'button',
+        class: 'btn btn-primary btn-lg btn-block moderation-return',
+        id: 'return-to-platform-btn',
+        'data-action': 'return-from-left',
+      }, el('span', { class: 'spinner spinner--btn', 'aria-hidden': 'true' }), icon('door'), el('span', { 'data-btn-label': '' }, 'Вернуться на платформу'));
+      if (returning) setBusy(returnButton, true, 'Возвращаем доступ…', 'Вернуться на платформу');
+      dom.moderationReturnBtn = returnButton;
+      actions.appendChild(returnButton);
+    }
+    const logout = moderationLogoutButton(status);
+    if (returning) logout.disabled = true;
+    dom.moderationLogoutBtn = logout;
+    actions.appendChild(logout);
+    content.appendChild(actions);
+    content.appendChild(el('p', { class: 'moderation-footnote' },
+      'Если возвращение не сработает, попробуйте войти снова или обратитесь к администрации.'));
+    return;
+  }
+
+  if (status === 'blocked') {
+    content.appendChild(el('p', { class: 'auth-card__sub moderation-lead' },
+      'Ваш аккаунт заблокирован и внесён в чёрный список за нарушение правил сообщества. Доступ к платформе закрыт навсегда: вернуться или восстановить профиль нельзя.'));
+    content.appendChild(moderationReasonBlock(membership.reason));
+    const logout = moderationLogoutButton(status);
+    dom.moderationLogoutBtn = logout;
+    actions.appendChild(logout);
+    content.appendChild(actions);
+    content.appendChild(el('p', { class: 'moderation-note moderation-note--firm' },
+      icon('ban'), el('span', null, 'Если вы считаете блокировку ошибкой, свяжитесь с администрацией вне платформы.')));
+    return;
+  }
+
+  // pending / unknown: a neutral, closed screen with no way back through the UI.
+  content.appendChild(el('p', { class: 'auth-card__sub moderation-lead' },
+    status === 'pending'
+      ? 'Ваш профиль ещё не активирован или ожидает подтверждения администрацией. Доступ к сообществу сейчас закрыт.'
+      : 'Не удалось определить статус вашего профиля. Доступ к сообществу сейчас закрыт.'));
+  content.appendChild(moderationReasonBlock(membership.reason));
+  const logout = moderationLogoutButton(status);
+  dom.moderationLogoutBtn = logout;
+  actions.appendChild(logout);
+  content.appendChild(actions);
+  content.appendChild(el('p', { class: 'moderation-note' },
+    icon('alert'), el('span', null, 'Если вы считаете это ошибкой, обратитесь к администрации сообщества.')));
+}
+
+function showModerationScreen(membership) {
+  const rawStatus = membership && typeof membership.status === 'string' ? membership.status : '';
+  const status = ['left', 'blocked', 'pending'].includes(rawStatus) ? rawStatus : 'unknown';
+  state.access = createAccessState({
+    status,
+    reason: membership?.reason || null,
+    membership,
+    error: null,
+    loading: false,
+    returning: false,
+  });
+  dom.boot.hidden = true;
+  dom.authView.hidden = true;
+  dom.appView.hidden = true;
+  dom.moderationView.hidden = false;
+  renderModerationScreen();
+  document.title = MODERATION_COPY[status].documentTitle;
+  try { dom.moderationContent.querySelector('#moderation-title')?.focus({ preventScroll: true }); } catch { /* focus is best-effort */ }
+}
+
+function onModerationViewClick(event) {
+  const target = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-action]') : null;
+  if (!target || !dom.moderationView.contains(target)) return;
+  const action = target.dataset.action;
+  if (action === 'return-from-left') { event.preventDefault(); void onReturnToPlatformClick(target); }
+  else if (action === 'moderation-logout') { event.preventDefault(); void onModerationLogoutClick(target); }
+}
+
+async function onReturnToPlatformClick(button) {
+  if (state.access.returning || state.access.status !== 'left' || state.access.membership?.canReturn !== true) return;
+  const user = state.user;
+  if (!user) return;
+  const seq = accessGateSeq;
+  state.access.returning = true;
+  state.access.error = null;
+  setBusy(button, true, 'Возвращаем доступ…', 'Вернуться на платформу');
+  if (dom.moderationError) { dom.moderationError.hidden = true; dom.moderationError.textContent = ''; }
+  if (dom.moderationLogoutBtn) dom.moderationLogoutBtn.disabled = true;
+  try {
+    const membership = await api.returnFromLeft();
+    if (seq !== accessGateSeq) return;
+    if (membership && membership.status === 'active') {
+      const entered = await enterApp(user);
+      if (entered) showToast('С возвращением! Доступ восстановлен.');
+      return;
+    }
+    if (membership && membership.status !== 'unknown') {
+      showModerationScreen(membership);
+      return;
+    }
+    state.access.returning = false;
+    state.access.error = 'Не удалось подтвердить восстановление доступа. Попробуйте ещё раз.';
+    renderModerationScreen();
+    try { dom.moderationError?.focus({ preventScroll: true }); } catch { /* ignore */ }
+  } catch (error) {
+    if (seq !== accessGateSeq) return;
+    if (error && (error.sentinel === 'member_blacklisted' || error.message === 'member_blacklisted')) {
+      // The account became blacklisted while this screen was open: never keep
+      // offering self-return. Refresh the authoritative state and switch.
+      let blocked = null;
+      try {
+        blocked = await api.getMyMembership();
+      } catch (refreshError) {
+        if (seq !== accessGateSeq) return;
+        if (isSessionError(refreshError)) { await handleSessionExpired(); return; }
+      }
+      if (seq !== accessGateSeq) return;
+      if (blocked && blocked.status !== 'active') showModerationScreen(blocked);
+      else showModerationScreen({ ...(state.access.membership || {}), status: 'blocked', canReturn: false });
+      return;
+    }
+    if (isSessionError(error)) { await handleSessionExpired(); return; }
+    state.access.returning = false;
+    state.access.error = humanizeError(error, 'generic');
+    renderModerationScreen();
+    try { dom.moderationError?.focus({ preventScroll: true }); } catch { /* ignore */ }
+  }
+}
+
+async function onModerationLogoutClick(button) {
+  if (state.access.returning) return;
+  accessGateSeq += 1;
+  if (button) setBusy(button, true, 'Выходим…', 'Выйти из аккаунта');
+  let pending = null;
+  try { pending = auth.signOut(); } catch { pending = null; }
+  resetWorkspace({ clearDrafts: true });
+  try { history.replaceState(null, '', `${location.pathname}${location.search}`); } catch { /* ignore */ }
+  setAuthMode('signin', { preserveEmail: false });
+  showAuthNotice('Вы вышли из аккаунта. Черновики на этом устройстве очищены.', 'info');
+  showAuthScreen();
+  if (pending) await pending.catch(() => {});
 }
 
 async function onLogoutClick() {
   if (!state.user) return;
+  accessGateSeq += 1;
   setBusy(dom.logoutBtn, true, 'Выходим…', 'Выйти');
   const pending = auth.signOut();
   resetWorkspace({ clearDrafts: true });
@@ -1177,6 +1544,7 @@ async function onLogoutClick() {
 
 async function handleSessionExpired(message = 'Сессия истекла. Войдите снова.') {
   if (!state.user || state.ui.expiring) return;
+  accessGateSeq += 1;
   state.ui.expiring = true;
   try {
     const pending = auth.signOut();
@@ -2267,6 +2635,32 @@ function buildThreadCard(thread, feed, addedSet) {
   return card;
 }
 
+/**
+ * Shared participant-avatar renderer. Only strict, size-bounded WebP data URLs
+ * are painted as <img>; missing/untrusted values fall back to the monogram
+ * initial, keeping the existing tone/ring classes untouched.
+ */
+function renderAvatar(node, name, url) {
+  if (!node) return null;
+  const safe = trustedAvatarData(url);
+  clear(node);
+  node.classList.toggle('has-photo', Boolean(safe));
+  node.dataset.hasAvatar = safe ? 'true' : 'false';
+  if (safe) {
+    const img = document.createElement('img');
+    img.className = 'avatar__img';
+    img.src = safe;
+    img.alt = '';
+    img.setAttribute('aria-hidden', 'true');
+    img.draggable = false;
+    img.decoding = 'async';
+    node.appendChild(img);
+  } else {
+    node.textContent = initialOf(name || 'Участник');
+  }
+  return safe;
+}
+
 function buildPostNode(post, { isRoot, thread, feed, addedSet, entry = null }) {
   const isNew = addedSet.has(post.id);
   const parentPost = post.replyToId ? feed.posts.get(post.replyToId) || null : null;
@@ -2287,7 +2681,8 @@ function buildPostNode(post, { isRoot, thread, feed, addedSet, entry = null }) {
     class: `avatar ${isRoot ? 'avatar--md' : 'avatar--reply'}`,
     'aria-hidden': 'true',
     'data-tone': String(toneFor(post.authorId || post.authorLabel || authorName)),
-  }, initialOf(authorName));
+  });
+  renderAvatar(avatar, authorName, post.avatarUrl);
 
   const nameRow = el('div', { class: 'post__name-row' }, el('span', { class: 'post__author' }, authorName));
   if (post.archive) {
@@ -3616,11 +4011,15 @@ function buildNotificationItem(item) {
       'data-notification-id': item.id,
       'aria-label': `Открыть ответ от ${actorName} в локации ${locationTitle}`,
     },
-      el('span', {
-        class: 'avatar avatar--notification',
-        'data-tone': String(toneFor(item.actorId || actorName)),
-        'aria-hidden': 'true',
-      }, initialOf(actorName)),
+      (() => {
+        const actorAvatar = el('span', {
+          class: 'avatar avatar--notification',
+          'data-tone': String(toneFor(item.actorId || actorName)),
+          'aria-hidden': 'true',
+        });
+        renderAvatar(actorAvatar, actorName, item.actorAvatarUrl);
+        return actorAvatar;
+      })(),
       el('span', { class: 'notif-card__body' },
         el('span', { class: 'notif-card__top' },
           el('span', { class: 'notif-card__event' },
@@ -3866,22 +4265,41 @@ function applyOwnProfile(profile) {
   // Profile edits send only name/nickname; keep the already confirmed role
   // when the constructed response omits it.
   const role = profile.role === undefined ? previousRole : normalizeRole(profile.role);
+  // Profile edits may omit avatar_url in their constructed response: keep the
+  // already confirmed own photo in that case, but accept an explicit new value.
+  const previousAvatarUrl = state.myProfile?.avatarUrl ?? state.user?.avatarUrl ?? null;
+  const avatarUrl = profile.avatarUrl === undefined ? trustedAvatarData(previousAvatarUrl) : trustedAvatarData(profile.avatarUrl);
   state.myProfile = {
     id: profile.id,
     displayName: profile.displayName || state.user.displayName || 'Участник',
     username: profile.username || null,
     createdAt: profile.createdAt || null,
     role,
+    avatarUrl,
   };
   // Invalidate an older background fetch so it cannot overwrite a fresh save.
   state.myProfileSeq += 1;
   state.user.displayName = state.myProfile.displayName;
+  state.user.avatarUrl = avatarUrl;
   if (dom.userAvatar) {
-    dom.userAvatar.textContent = initialOf(state.user.displayName);
     dom.userAvatar.dataset.tone = String(toneFor(state.user.id || state.user.displayName));
+    renderAvatar(dom.userAvatar, state.user.displayName, avatarUrl);
   }
   updateUserChip();
   syncAdminUi();
+  // The admin role often arrives after #/members/ was already painted. Refresh
+  // the directory in place so tabs and moderation controls appear only once
+  // the confirmed role is known, and load the private moderation list then.
+  if (state.directory.active) {
+    if (isAdmin()) {
+      renderMembersDirectory();
+      if (!state.directory.moderatedLoaded && !state.directory.moderatedLoading && !state.directory.moderatedError) {
+        void loadModeratedDirectory(state.directory.requestId, state.epoch);
+      }
+    } else {
+      renderMembersDirectory();
+    }
+  }
   if (role !== previousRole && state.user && state.selectedId && !state.welcome.active
       && state.ui.renderedFeedLocation === state.selectedId && state.feeds.get(state.selectedId)?.loaded) {
     // The role may arrive after the feed was already painted: refresh the
@@ -3891,7 +4309,10 @@ function applyOwnProfile(profile) {
   if (state.profile.active && state.profile.status === 'ready') {
     // The role may just have arrived after the gallery: refresh the current
     // page so admin affordances appear only now, without a manual reload.
-    if (state.profile.id === state.user.id) state.profile.role = role;
+    if (state.profile.id === state.user.id) {
+      state.profile.role = role;
+      state.profile.avatarUrl = avatarUrl;
+    }
     renderProfile();
   }
 }
@@ -3931,6 +4352,8 @@ function openProfile(handle) {
   closePostDialogsForNavigation();
   const clean = String(handle ?? '').trim().slice(0, 80);
   if (!clean) return;
+  avatarWorkSeq += 1;
+  state.avatar = { busy: false };
   if (state.welcome.active) closeWelcomeView();
   if (state.directory.active) closeDirectoryView();
   state.pendingPostJump = null;
@@ -3956,6 +4379,8 @@ function openProfile(handle) {
 
 function retryProfile() {
   if (!state.user || !state.profile.active || !state.profile.handle) return;
+  avatarWorkSeq += 1;
+  state.avatar = { busy: false };
   const handle = state.profile.handle;
   stopPolling();
   state.profile = createProfileState({
@@ -3974,7 +4399,7 @@ async function loadProfile(handle, requestId, epoch) {
   try {
     const profile = await api.getProfile(handle);
     if (!isCurrent()) return;
-    if (!profile) {
+    if (!profile || (profile.status && profile.status !== 'active')) {
       state.profile.status = 'notfound';
       renderProfile();
       syncMainState();
@@ -3985,6 +4410,7 @@ async function loadProfile(handle, requestId, epoch) {
     state.profile.username = profile.username || null;
     state.profile.createdAt = profile.createdAt || null;
     state.profile.role = normalizeRole(profile.role);
+    state.profile.avatarUrl = trustedAvatarData(profile.avatarUrl);
     if (state.user && profile.id === state.user.id) applyOwnProfile(profile);
     const characters = await api.listCharacters(profile.id);
     if (!isCurrent()) return;
@@ -4008,6 +4434,8 @@ async function loadProfile(handle, requestId, epoch) {
 
 /** Leave the public profile route: invalidate pending requests and release its DOM. */
 function closeProfileView() {
+  avatarWorkSeq += 1;
+  state.avatar = { busy: false };
   const nextRequestId = (state.profile?.requestId || 0) + 1;
   state.profile = createProfileState({ requestId: nextRequestId });
   if (dom.profileDialog?.open && !state.profileDialog.sending) closeProfileDialog();
@@ -4040,9 +4468,45 @@ function normalizeDirectoryMembers(rows) {
       username: rawUsername || null,
       createdAt: row.createdAt || null,
       characterCount: count,
+      role: normalizeRole(row.role),
+      avatarUrl: trustedAvatarData(row.avatarUrl),
     });
   }
   return out;
+}
+
+function normalizeModeratedRows(rows) {
+  const out = [];
+  const seen = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object') continue;
+    const id = row.id === null || row.id === undefined ? '' : String(row.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const rawUsername = row.username === null || row.username === undefined ? '' : singleLine(row.username).replace(/^@+/, '');
+    const status = row.status === 'left' || row.status === 'blocked' ? row.status : 'unknown';
+    if (status === 'unknown') continue;
+    const reason = typeof row.reason === 'string' ? row.reason.trim() : '';
+    out.push({
+      id,
+      displayName: singleLine(row.displayName ?? '') || 'Участник',
+      username: rawUsername || null,
+      role: normalizeRole(row.role),
+      status,
+      reason: reason || null,
+      changedAt: row.changedAt || null,
+      actorName: singleLine(row.actorName ?? '') || null,
+      characterCount: Math.max(0, Math.floor(Number(row.characterCount) || 0)),
+    });
+  }
+  return out;
+}
+
+function moderationErrorMessage(error) {
+  if (error && (error.sentinel === 'admin_required' || error.message === 'admin_required')) {
+    return 'Недостаточно прав для управления участниками.';
+  }
+  return humanizeError(error, 'generic');
 }
 
 function membersCountWord(n) {
@@ -4084,6 +4548,10 @@ function closeDirectoryView() {
 
 async function loadMembersDirectory(requestId, epoch) {
   const isCurrent = () => epoch === state.epoch && state.directory.active && state.directory.requestId === requestId;
+  // Confirmed admins also load the private moderation list. It runs in
+  // parallel with the public directory and its failure never hides active
+  // members. A late-arriving admin role starts the same loader via applyOwnProfile.
+  if (isAdmin()) void loadModeratedDirectory(requestId, epoch);
   try {
     const rows = await api.listMembers();
     if (!isCurrent()) return;
@@ -4094,6 +4562,13 @@ async function loadMembersDirectory(requestId, epoch) {
     state.directory.status = 'ready';
     renderMembersDirectory();
     syncMainState();
+    if (isAdmin()) {
+      if (!state.directory.moderatedLoaded && !state.directory.moderatedLoading && !state.directory.moderatedError) {
+        void loadModeratedDirectory(requestId, epoch);
+      } else if (state.directory.moderatedLoaded) {
+        renderMembersDirectory();
+      }
+    }
   } catch (error) {
     if (!isCurrent()) return;
     if (isSessionError(error)) { await handleSessionExpired(); return; }
@@ -4103,6 +4578,45 @@ async function loadMembersDirectory(requestId, epoch) {
     renderMembersDirectory();
     syncMainState();
   }
+}
+
+async function loadModeratedDirectory(requestId, epoch) {
+  const isCurrent = () => epoch === state.epoch && state.directory.active && state.directory.requestId === requestId;
+  if (!isCurrent() || !isAdmin() || state.directory.moderatedLoading) return;
+  state.directory.moderatedLoading = true;
+  state.directory.moderatedError = null;
+  if (state.directory.status === 'ready') renderMembersDirectory();
+  try {
+    const rows = await api.listModeratedMembers();
+    if (!isCurrent()) return;
+    state.directory.moderated = normalizeModeratedRows(rows);
+    state.directory.moderatedLoaded = true;
+    state.directory.moderatedError = null;
+  } catch (error) {
+    if (!isCurrent()) return;
+    if (isSessionError(error)) { await handleSessionExpired(); return; }
+    state.directory.moderatedError = moderationErrorMessage(error);
+    state.directory.moderatedLoaded = false;
+  } finally {
+    if (isCurrent()) {
+      state.directory.moderatedLoading = false;
+      if (state.directory.status === 'ready') {
+        renderMembersDirectory();
+        syncMainState();
+      }
+    }
+  }
+}
+
+/** Server-authoritative refresh after a moderation action; keeps the selected filter. */
+function reloadMembersDirectory() {
+  if (!state.user || !state.directory.active) return;
+  const filter = ['active', 'left', 'blocked'].includes(state.directory.filter) ? state.directory.filter : 'active';
+  const requestId = (state.directory.requestId || 0) + 1;
+  state.directory = createDirectoryState({ active: true, status: 'loading', requestId, loading: true, filter });
+  renderMembersDirectory();
+  syncMainState();
+  void loadMembersDirectory(requestId, state.epoch);
 }
 
 function buildMembersHero(count) {
@@ -4161,17 +4675,21 @@ function buildMemberCard(member) {
   const username = member.username || null;
   const handle = username || member.id;
   const joined = formatMemberDate(member.createdAt);
-  return el('li', { class: 'members-grid__item' },
-    el('a', {
+  const admin = isAdmin();
+  const canModerate = admin && member.role !== 'admin' && String(member.id) !== String(state.user?.id || '');
+  const memberAvatar = el('span', {
+    class: 'avatar member-card__avatar',
+    'aria-hidden': 'true',
+    'data-tone': String(toneFor(member.id || name)),
+  });
+  renderAvatar(memberAvatar, member.displayName, member.avatarUrl);
+  const card = el('a', {
       class: 'member-card',
       href: `#/profile/${encodeURIComponent(handle)}`,
       'data-member-id': member.id,
+      'data-member-role': member.role || 'member',
     },
-      el('span', {
-        class: 'avatar member-card__avatar',
-        'aria-hidden': 'true',
-        'data-tone': String(toneFor(member.id || name)),
-      }, memberMonogram(member.displayName)),
+      memberAvatar,
       el('span', { class: 'member-card__body' },
         el('span', { class: 'member-card__name' }, name),
         el('span', {
@@ -4183,8 +4701,167 @@ function buildMemberCard(member) {
           el('span', { class: 'member-card__arrow', 'aria-hidden': 'true' }, '→'),
         ),
       ),
+    );
+  if (!canModerate) return el('li', { class: 'members-grid__item' }, card);
+  return el('li', { class: 'members-grid__item members-grid__item--manage' },
+    card,
+    el('div', { class: 'member-admin-actions', role: 'group', 'aria-label': `Действия администратора: ${name}` },
+      el('button', {
+        type: 'button',
+        class: 'btn btn-sm btn-outline member-mod-action member-mod-action--remove',
+        'data-action': 'remove-member',
+        'data-member-id': member.id,
+        'aria-label': `Снять участника ${name} с платформы`,
+        title: `Снять участника ${name} с платформы`,
+      }, icon('door'), el('span', null, 'Снять с платформы')),
+      el('button', {
+        type: 'button',
+        class: 'btn btn-sm member-mod-action member-mod-action--blacklist',
+        'data-action': 'blacklist-member',
+        'data-member-id': member.id,
+        'aria-label': `Внести ${name} в чёрный список`,
+        title: `Внести ${name} в чёрный список`,
+      }, icon('ban'), el('span', null, 'Чёрный список')),
     ),
   );
+}
+
+function buildModeratedMemberCard(member) {
+  const name = member.displayName || 'Участник';
+  const username = member.username || null;
+  const isLeft = member.status === 'left';
+  const statusLabel = isLeft ? 'Покинул проект' : 'Чёрный список';
+  const when = formatNotificationTime(member.changedAt);
+  const meta = el('div', { class: 'member-mod-meta' });
+  if (when) meta.appendChild(el('span', { class: 'member-mod-meta__item' }, `Изменено: ${when}`));
+  if (member.actorName) meta.appendChild(el('span', { class: 'member-mod-meta__item' }, `Администратор: ${member.actorName}`));
+  const body = el('div', { class: 'member-card__body member-card__body--moderated' },
+    el('span', { class: 'member-card__name' }, name),
+    el('span', { class: `member-card__username${username ? '' : ' member-card__username--empty'}` },
+      username ? `@${username}` : 'без публичного ника'),
+    el('span', { class: `member-status-badge member-status-badge--${member.status}` },
+      icon(isLeft ? 'door' : 'ban'), el('span', null, statusLabel)),
+    member.reason
+      ? el('blockquote', { class: 'member-moderation-reason' },
+        el('span', { class: 'member-moderation-reason__label' }, 'Комментарий администрации'),
+        el('span', { class: 'member-moderation-reason__text' }, member.reason))
+      : null,
+    meta.childNodes.length ? meta : null,
+    el('span', { class: 'member-card__foot member-card__foot--moderated' },
+      el('span', { class: 'member-card__stat' }, icon('quill'), charactersLabel(member.characterCount))),
+  );
+  const article = el('article', {
+    class: `member-card member-card--moderated member-card--${member.status}`,
+    'data-member-id': member.id,
+    'data-member-status': member.status,
+    'aria-label': `${name}: ${statusLabel}`,
+  },
+    el('div', { class: 'member-card__top' },
+      el('span', {
+        class: 'avatar member-card__avatar',
+        'aria-hidden': 'true',
+        'data-tone': String(toneFor(member.id || name)),
+      }, memberMonogram(member.displayName)),
+      body,
+    ),
+  );
+  if (isLeft) {
+    article.appendChild(el('div', { class: 'member-admin-actions member-admin-actions--moderated', role: 'group', 'aria-label': `Действия администратора: ${name}` },
+      el('button', {
+        type: 'button',
+        class: 'btn btn-sm btn-primary member-mod-action member-mod-action--restore',
+        'data-action': 'restore-member',
+        'data-member-id': member.id,
+        'aria-label': `Вернуть доступ участника ${name} на платформу`,
+        title: `Вернуть доступ участника ${name} на платформу`,
+      }, icon('door'), el('span', null, 'Вернуть доступ')),
+      el('button', {
+        type: 'button',
+        class: 'btn btn-sm member-mod-action member-mod-action--blacklist',
+        'data-action': 'blacklist-member',
+        'data-member-id': member.id,
+        'aria-label': `Внести ${name} в чёрный список`,
+        title: `Внести ${name} в чёрный список`,
+      }, icon('ban'), el('span', null, 'В чёрный список')),
+    ));
+  } else {
+    article.appendChild(el('p', { class: 'member-moderation-permanent' },
+      icon('ban'), el('span', null, 'Без возможности вернуться')));
+  }
+  return el('li', { class: `members-grid__item${isLeft ? ' members-grid__item--manage' : ''}` }, article);
+}
+
+function buildMembersFilterTabs(d) {
+  const leftCount = d.moderated.filter((m) => m.status === 'left').length;
+  const blockedCount = d.moderated.filter((m) => m.status === 'blocked').length;
+  const countFor = (key) => {
+    if (key === 'active') return d.items.length;
+    if (!d.moderatedLoaded) return '…';
+    return key === 'left' ? leftCount : blockedCount;
+  };
+  const tabs = [
+    { key: 'active', label: 'Участники', icon: 'users' },
+    { key: 'left', label: 'Снятые с платформы', icon: 'door' },
+    { key: 'blocked', label: 'Чёрный список', icon: 'ban' },
+  ];
+  const wrap = el('div', { class: 'members-filter', role: 'tablist', 'aria-label': 'Разделы участников для администратора' });
+  for (const tab of tabs) {
+    const selected = d.filter === tab.key;
+    wrap.appendChild(el('button', {
+      type: 'button',
+      class: `members-filter__tab${selected ? ' is-active' : ''}`,
+      id: `members-filter-${tab.key}`,
+      role: 'tab',
+      'aria-selected': selected ? 'true' : 'false',
+      'aria-controls': 'members-filter-panel',
+      tabindex: selected ? '0' : '-1',
+      'data-action': 'members-filter',
+      'data-filter': tab.key,
+    }, icon(tab.icon), el('span', { class: 'members-filter__label' }, tab.label),
+    el('span', { class: 'members-filter__count', 'data-count': String(countFor(tab.key)) }, String(countFor(tab.key)))));
+  }
+  return wrap;
+}
+
+function buildModeratedErrorBanner(message) {
+  return el('div', { class: 'members-moderated-error', id: 'moderated-members-error', role: 'alert' },
+    icon('alert'),
+    el('div', { class: 'members-moderated-error__copy' },
+      el('p', { class: 'members-moderated-error__title' }, 'Не удалось загрузить снятых и заблокированных участников'),
+      el('p', { class: 'members-moderated-error__text' }, message || 'Проверьте подключение к интернету и попробуйте ещё раз.'),
+    ),
+    el('button', {
+      type: 'button', class: 'btn btn-sm btn-outline', id: 'moderated-members-retry-btn', 'data-action': 'moderated-retry',
+    }, icon('refresh'), 'Повторить'),
+  );
+}
+
+function buildModeratedDirectoryContent(d) {
+  if (d.moderatedError) return null;
+  if (d.moderatedLoading || !d.moderatedLoaded) {
+    return el('p', { class: 'members-loading', id: 'moderated-members-loading', role: 'status', 'aria-live': 'polite' },
+      el('span', { class: 'spinner spinner--oxblood', 'aria-hidden': 'true' }),
+      el('span', null, 'Загружаем список модерации…'));
+  }
+  const rows = d.moderated.filter((member) => member.status === d.filter);
+  if (rows.length === 0) {
+    const isLeft = d.filter === 'left';
+    return el('div', { class: 'members-moderated-empty', id: 'moderated-members-empty', role: 'status' },
+      el('span', { class: 'members-moderated-empty__icon', 'aria-hidden': 'true' }, icon(isLeft ? 'door' : 'ban')),
+      el('h2', { class: 'members-moderated-empty__title' }, isLeft ? 'Снятых участников пока нет' : 'Чёрный список пуст'),
+      el('p', { class: 'members-moderated-empty__text' }, isLeft
+        ? 'Здесь появятся участники, доступ которых приостановлен. Они смогут вернуться самостоятельно или получить доступ обратно по решению администратора.'
+        : 'Здесь появятся участники, доступ которых закрыт навсегда. Восстановить их через платформу нельзя.'),
+    );
+  }
+  const title = d.filter === 'left' ? 'Снятые с платформы' : 'Чёрный список';
+  const list = el('ul', {
+    class: 'members-grid members-grid--moderated',
+    id: 'moderated-members-grid',
+    'aria-label': `${title}: ${rows.length}`,
+  });
+  for (const member of rows) list.appendChild(buildModeratedMemberCard(member));
+  return list;
 }
 
 function renderMembersDirectory() {
@@ -4198,15 +4875,31 @@ function renderMembersDirectory() {
   }
   container.hidden = false;
   document.title = 'Участники — The Rescue';
+  const admin = isAdmin();
   if (d.status === 'ready') {
     container.appendChild(buildMembersHero(d.items.length));
+    if (admin) container.appendChild(buildMembersFilterTabs(d));
+    if (admin && d.moderatedError) container.appendChild(buildModeratedErrorBanner(d.moderatedError));
+    if (admin && d.filter !== 'active') {
+      const panel = el('div', { id: 'members-filter-panel', role: 'tabpanel', 'aria-labelledby': `members-filter-${d.filter}`, class: 'members-filter-panel' });
+      const content = buildModeratedDirectoryContent(d);
+      if (content) panel.appendChild(content);
+      container.appendChild(panel);
+      return;
+    }
+    // Regular members keep the original plain active-card list with no
+    // administrative tabpanel hooks; only the confirmed admin gets tab semantics.
+    const activeWrap = admin
+      ? el('div', { id: 'members-filter-panel', role: 'tabpanel', 'aria-labelledby': 'members-filter-active' })
+      : el('div', { class: 'members-active-list' });
     if (d.items.length === 0) {
-      container.appendChild(buildMembersMessage({
+      activeWrap.appendChild(buildMembersMessage({
         iconName: 'users',
         title: 'В каталоге участников пока пусто',
         text: 'Здесь появятся зарегистрированные участники сообщества.',
         home: true,
       }));
+      container.appendChild(activeWrap);
       return;
     }
     const list = el('ul', {
@@ -4215,7 +4908,8 @@ function renderMembersDirectory() {
       'aria-label': `Участники сообщества: ${membersLabel(d.items.length)}`,
     });
     for (const member of d.items) list.appendChild(buildMemberCard(member));
-    container.appendChild(list);
+    activeWrap.appendChild(list);
+    container.appendChild(activeWrap);
     return;
   }
   if (d.status === 'error') {
@@ -4231,6 +4925,7 @@ function renderMembersDirectory() {
     return;
   }
   container.appendChild(buildMembersHero(null));
+  if (admin) container.appendChild(buildMembersFilterTabs(d));
   container.appendChild(el('p', { class: 'members-loading', role: 'status', 'aria-live': 'polite' },
     el('span', { class: 'spinner spinner--oxblood', 'aria-hidden': 'true' }),
     el('span', null, 'Загружаем участников…')));
@@ -4240,9 +4935,235 @@ function renderMembersDirectory() {
 }
 
 function onMembersClick(event) {
-  const target = event.target.closest('[data-action]');
+  const target = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-action]') : null;
   if (!target || !dom.membersView.contains(target)) return;
-  if (target.dataset.action === 'members-retry') openMembersDirectory();
+  const action = target.dataset.action;
+  if (action === 'members-retry') { openMembersDirectory(); return; }
+  if (action === 'members-filter') {
+    if (!isAdmin()) return;
+    const filter = target.dataset.filter;
+    if (!['active', 'left', 'blocked'].includes(filter) || state.directory.filter === filter) return;
+    state.directory.filter = filter;
+    renderMembersDirectory();
+    return;
+  }
+  if (action === 'moderated-retry') {
+    if (!isAdmin() || !state.directory.active || state.directory.moderatedLoading) return;
+    state.directory.moderatedError = null;
+    void loadModeratedDirectory(state.directory.requestId, state.epoch);
+    return;
+  }
+  if (action === 'remove-member' || action === 'blacklist-member' || action === 'restore-member') {
+    event.preventDefault();
+    if (!isAdmin()) return;
+    const mode = action === 'remove-member' ? 'remove' : (action === 'blacklist-member' ? 'blacklist' : 'restore');
+    openMemberModerationDialog(mode, target.dataset.memberId);
+  }
+}
+
+function onMembersKeydown(event) {
+  const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+  if (!keys.includes(event.key) || !isAdmin()) return;
+  const target = event.target && typeof event.target.closest === 'function' ? event.target.closest('[role="tab"][data-action="members-filter"]') : null;
+  if (!target || !dom.membersView.contains(target)) return;
+  event.preventDefault();
+  const order = ['active', 'left', 'blocked'];
+  const current = order.indexOf(state.directory.filter);
+  let next = current;
+  if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = order.length - 1;
+  else if (event.key === 'ArrowRight') next = (current + 1) % order.length;
+  else if (event.key === 'ArrowLeft') next = (current - 1 + order.length) % order.length;
+  state.directory.filter = order[next];
+  renderMembersDirectory();
+  const button = document.getElementById(`members-filter-${order[next]}`);
+  if (button) button.focus();
+}
+
+/* ========================================================================== */
+/* Admin member moderation dialog (remove / blacklist / restore)             */
+/* ========================================================================== */
+
+const MEMBER_MODERATION_MODES = Object.freeze({
+  remove: {
+    eyebrow: 'Модерация · приостановка доступа',
+    title: 'Снять участника с платформы?',
+    intro: (name) => `Профиль участника ${name} будет снят с платформы и скрыт из каталога. Доступ к локациям и общению приостановится, а персонажи и публикации сохранятся. Публичные посты останутся на месте. Участник сможет самостоятельно вернуться кнопкой «Вернуться на платформу» на экране входа, а администратор — восстановить доступ.`,
+    warning: '',
+    reasonLabel: 'Комментарий для участника и журнала (необязательно)',
+    reasonHint: 'До 500 символов. Комментарий увидит участник на экране приостановки доступа; он также сохранится в журнале действий.',
+    confirm: 'Снять с платформы',
+    busy: 'Снимаем доступ…',
+    buttonClass: 'btn btn-danger',
+    toast: 'Участник снят с платформы и может вернуться.',
+  },
+  blacklist: {
+    eyebrow: 'Модерация · чёрный список',
+    title: 'Внести участника в чёрный список?',
+    intro: (name) => `Профиль участника ${name} будет внесён в чёрный список. Доступ к платформе закроется навсегда: участник больше не сможет войти в сообщество, а вернуть его доступ через платформу будет нельзя. Профиль, персонажи и публикации сохранятся в базе, но станут скрыты от сообщества.`,
+    warning: 'Это необратимое действие через платформу. После внесения в чёрный список вернуться или восстановить доступ нельзя.',
+    reasonLabel: 'Причина для участника и журнала (необязательно)',
+    reasonHint: 'До 500 символов. Комментарий увидит участник на экране блокировки; он также сохранится в журнале действий.',
+    confirm: 'Внести в чёрный список',
+    busy: 'Вносим в чёрный список…',
+    buttonClass: 'btn btn-danger',
+    toast: 'Участник внесён в чёрный список.',
+  },
+  restore: {
+    eyebrow: 'Модерация · восстановление доступа',
+    title: 'Вернуть участника на платформу?',
+    intro: (name) => `Доступ участника ${name} будет восстановлен сразу. Профиль снова появится в сообществе, а персонажи и публикации станут доступны участнику и другим членам сообщества.`,
+    warning: '',
+    reasonLabel: 'Комментарий для журнала действий (необязательно)',
+    reasonHint: 'До 500 символов. Комментарий сохранится в журнале модерации и не показывается участнику.',
+    confirm: 'Вернуть доступ',
+    busy: 'Возвращаем доступ…',
+    buttonClass: 'btn btn-primary',
+    toast: 'Доступ участника восстановлен.',
+  },
+});
+
+function findModerationTarget(id) {
+  const key = String(id ?? '');
+  if (!key) return null;
+  const active = state.directory.items.find((member) => String(member.id) === key);
+  if (active) return { ...active, status: 'active' };
+  const moderated = state.directory.moderated.find((member) => String(member.id) === key);
+  return moderated || null;
+}
+
+function setModeratedDialogError(text) {
+  if (!dom.memberModerationError) return;
+  dom.memberModerationError.textContent = text || '';
+  dom.memberModerationError.hidden = !text;
+}
+
+function updateModerationReasonCount() {
+  if (!dom.memberModerationReasonCount || !dom.memberModerationReason) return;
+  const length = charLength(dom.memberModerationReason.value);
+  dom.memberModerationReasonCount.textContent = `${length} / 500`;
+  dom.memberModerationReasonCount.classList.toggle('is-over', length > 500);
+}
+
+function onModerationReasonInput() {
+  updateModerationReasonCount();
+  if (dom.memberModerationError && !dom.memberModerationError.hidden) setModeratedDialogError('');
+  if (dom.memberModerationReason) dom.memberModerationReason.removeAttribute('aria-invalid');
+}
+
+function setModerationDialogBusy(busy, copy) {
+  const dialog = dom.memberModerationDialog;
+  const modal = state.moderation;
+  setBusy(dom.memberModerationConfirm, busy, copy.busy, copy.confirm);
+  if (dom.memberModerationCancel) dom.memberModerationCancel.disabled = busy;
+  if (dom.memberModerationClose) dom.memberModerationClose.disabled = busy;
+  if (dom.memberModerationReason) dom.memberModerationReason.disabled = busy;
+  if (dialog) dialog.dataset.busy = busy ? 'true' : 'false';
+  modal.sending = busy;
+}
+
+function openMemberModerationDialog(mode, id) {
+  const copy = MEMBER_MODERATION_MODES[mode];
+  if (!copy || !isAdmin() || !state.user) return;
+  const member = findModerationTarget(id);
+  if (!member || !member.id) return;
+  if (String(member.id) === String(state.user.id)) return;
+  if (member.role === 'admin') return;
+  if (mode === 'remove' && member.status !== 'active') return;
+  if (mode === 'restore' && member.status !== 'left') return;
+  if (mode === 'blacklist' && member.status !== 'active' && member.status !== 'left') return;
+  if (dom.memberModerationDialog.open) return;
+  state.moderation = {
+    open: true, mode, memberId: String(member.id), memberName: member.displayName || 'Участник',
+    username: member.username || null, sending: false,
+  };
+  dom.memberModerationEyebrow.textContent = copy.eyebrow;
+  dom.memberModerationTitle.textContent = copy.title;
+  dom.memberModerationIntro.textContent = copy.intro(member.displayName || 'Участник');
+  dom.memberModerationAvatar.textContent = memberMonogram(member.displayName || 'Участник');
+  dom.memberModerationAvatar.dataset.tone = String(toneFor(member.id || member.displayName || ''));
+  dom.memberModerationName.textContent = member.displayName || 'Участник';
+  dom.memberModerationUsername.textContent = member.username ? `@${member.username}` : 'без публичного ника';
+  dom.memberModerationWarning.textContent = copy.warning || '';
+  dom.memberModerationWarning.hidden = !copy.warning;
+  dom.memberModerationReasonLabel.textContent = copy.reasonLabel;
+  dom.memberModerationReasonHint.textContent = copy.reasonHint;
+  dom.memberModerationReason.value = '';
+  dom.memberModerationReason.disabled = false;
+  dom.memberModerationReason.removeAttribute('aria-invalid');
+  dom.memberModerationReason.setAttribute('aria-invalid', 'false');
+  dom.memberModerationReasonCount.classList.remove('is-over');
+  updateModerationReasonCount();
+  setModeratedDialogError('');
+  dom.memberModerationCancel.disabled = false;
+  dom.memberModerationClose.disabled = false;
+  dom.memberModerationConfirm.className = copy.buttonClass;
+  dom.memberModerationConfirm.disabled = false;
+  dom.memberModerationConfirm.classList.remove('is-busy');
+  dom.memberModerationConfirm.setAttribute('aria-busy', 'false');
+  dom.memberModerationConfirm.querySelector('[data-btn-label]').textContent = copy.confirm;
+  dom.memberModerationDialog.dataset.mode = mode;
+  dom.memberModerationDialog.dataset.memberId = String(member.id);
+  dom.memberModerationDialog.dataset.busy = 'false';
+  try { dom.memberModerationDialog.showModal(); } catch { state.moderation.open = false; return; }
+  try { dom.memberModerationReason.focus({ preventScroll: true }); } catch { /* focus is best-effort */ }
+}
+
+function closeMemberModerationDialog({ force = false } = {}) {
+  if (state.moderation.sending && !force) return;
+  state.moderation = { open: false, mode: null, memberId: null, memberName: '', username: null, sending: false };
+  if (dom.memberModerationDialog && dom.memberModerationDialog.open) {
+    try { dom.memberModerationDialog.close(); } catch { /* ignore */ }
+  }
+  if (dom.memberModerationDialog) {
+    dom.memberModerationDialog.dataset.busy = 'false';
+    delete dom.memberModerationDialog.dataset.mode;
+    delete dom.memberModerationDialog.dataset.memberId;
+  }
+}
+
+async function onModerationSubmit(event) {
+  event.preventDefault();
+  const modal = state.moderation;
+  if (!modal.open || modal.sending) return;
+  const copy = MEMBER_MODERATION_MODES[modal.mode];
+  if (!copy || !isAdmin() || !state.user) { closeMemberModerationDialog({ force: true }); return; }
+  const rawReason = dom.memberModerationReason.value;
+  const reason = rawReason.trim();
+  if (charLength(reason) > 500) {
+    setModeratedDialogError('Комментарий не должен превышать 500 символов.');
+    dom.memberModerationReason.setAttribute('aria-invalid', 'true');
+    try { dom.memberModerationReason.focus(); } catch { /* ignore */ }
+    return;
+  }
+  const mode = modal.mode;
+  const memberId = modal.memberId;
+  const epoch = state.epoch;
+  setModeratedDialogError('');
+  setModerationDialogBusy(true, copy);
+  try {
+    let updated = null;
+    if (mode === 'remove') updated = await api.adminRemoveMember(memberId, reason);
+    else if (mode === 'blacklist') updated = await api.adminBlacklistMember(memberId, reason);
+    else updated = await api.adminRestoreMember(memberId, reason);
+    if (!state.moderation.open || state.moderation.memberId !== memberId || state.moderation.mode !== mode) return;
+    if (epoch !== state.epoch) return;
+    closeMemberModerationDialog({ force: true });
+    showToast(copy.toast);
+    // Never guess the new lists locally: re-read both projections from the server.
+    reloadMembersDirectory();
+  } catch (error) {
+    if (epoch !== state.epoch || !state.user) return;
+    if (isSessionError(error)) {
+      closeMemberModerationDialog({ force: true });
+      await handleSessionExpired();
+      return;
+    }
+    if (!state.moderation.open || state.moderation.sending !== true) return;
+    setModerationDialogBusy(false, copy);
+    setModeratedDialogError(moderationErrorMessage(error));
+    try { dom.memberModerationConfirm.focus({ preventScroll: true }); } catch { /* ignore */ }
+  }
 }
 
 /* ========================================================================== */
@@ -4358,6 +5279,44 @@ function charactersLabel(n) {
   return `${formatInt(count)} ${pluralRu(count, ['персонаж', 'персонажа', 'персонажей'])}`;
 }
 
+function buildProfileAvatar(p, own, displayName) {
+  const tone = String(toneFor(p.id || displayName));
+  const busy = Boolean(own && state.avatar.busy);
+  const hasPhoto = Boolean(trustedAvatarData(p.avatarUrl));
+  const monogram = el('span', {
+    class: 'profile-hero__monogram',
+    'aria-hidden': 'true',
+    'data-tone': tone,
+  });
+  renderAvatar(monogram, displayName, p.avatarUrl);
+  // Someone else's public page is read-only: a plain photo/monogram, no control.
+  if (!own) return monogram;
+  const uploadButton = el('button', {
+    type: 'button',
+    class: `profile-hero__avatar-btn${busy ? ' is-busy' : ''}${hasPhoto ? ' has-photo' : ''}`,
+    id: 'profile-avatar-btn',
+    'data-action': 'change-avatar',
+    'aria-label': 'Изменить аватар профиля',
+    title: 'Изменить аватар профиля',
+    'aria-busy': busy ? 'true' : 'false',
+    disabled: busy ? true : null,
+  },
+    monogram,
+    el('span', { class: 'profile-hero__avatar-overlay', 'aria-hidden': 'true' }, icon('camera')),
+    el('span', { class: 'profile-hero__avatar-spinner', 'aria-hidden': 'true' }, el('span', { class: 'spinner spinner--gold' })),
+  );
+  const removeButton = hasPhoto ? el('button', {
+    type: 'button',
+    class: 'profile-avatar-remove',
+    id: 'profile-avatar-remove-btn',
+    'data-action': 'remove-avatar',
+    'aria-label': 'Удалить аватар профиля',
+    title: 'Удалить аватар профиля',
+    disabled: busy ? true : null,
+  }, icon('trash')) : null;
+  return el('div', { class: 'profile-hero__avatar-wrap', 'data-has-photo': hasPhoto ? 'true' : 'false', 'data-busy': busy ? 'true' : 'false' }, uploadButton, removeButton);
+}
+
 function buildProfileHero(p, own) {
   const displayName = p.displayName || 'Участник';
   const username = p.username || null;
@@ -4378,7 +5337,7 @@ function buildProfileHero(p, own) {
   return el('section', { class: 'profile-hero', id: 'profile-hero', 'aria-labelledby': 'profile-name' },
     el('img', { class: 'profile-hero__watermark', src: 'assets/brand/rose-symbol.svg', alt: '', 'aria-hidden': 'true', width: '310', height: '310' }),
     el('div', { class: 'profile-hero__inner' },
-      el('div', { class: 'profile-hero__monogram', 'aria-hidden': 'true', 'data-tone': String(toneFor(p.id || displayName)) }, initialOf(displayName)),
+      buildProfileAvatar(p, own, displayName),
       el('div', { class: 'profile-hero__info' },
         el('p', { class: 'profile-hero__eyebrow' }, own ? 'Ваша публичная страница' : 'Участник сообщества'),
         el('h1', { class: 'profile-hero__name', id: 'profile-name', tabindex: '-1' }, displayName),
@@ -4601,6 +5560,8 @@ function onProfileClick(event) {
   if (action === 'profile-home') goHome();
   else if (action === 'profile-retry') retryProfile();
   else if (action === 'edit-profile') openProfileDialog();
+  else if (action === 'change-avatar') { event.preventDefault(); onProfileAvatarPick(); }
+  else if (action === 'remove-avatar') { event.preventDefault(); void onProfileAvatarRemove(); }
   else if (action === 'add-character') openCharacterDialog({ mode: 'create' });
   else if (action === 'edit-character') openCharacterDialog({ mode: 'edit', id: target.dataset.characterId });
   else if (action === 'delete-character') openCharacterDeleteDialog(target.dataset.characterId);
@@ -4768,6 +5729,7 @@ async function onProfileSubmit(event) {
       displayName: newName,
       username: newUsername,
       createdAt: (saved && saved.created_at) || state.profile.createdAt || state.myProfile?.createdAt || null,
+      avatarUrl: saved && Object.prototype.hasOwnProperty.call(saved, 'avatar_url') ? trustedAvatarData(saved.avatar_url) : undefined,
     });
     state.profileDialog.sending = false;
     dom.profileDialogClose.disabled = false;
@@ -4800,6 +5762,190 @@ async function onProfileSubmit(event) {
       dom.profileFormError.textContent = friendlyProfileError(error);
       dom.profileFormError.hidden = false;
     }
+  }
+}
+
+/* ========================================================================== */
+/* Own profile photo: square WebP pipeline, direct-persist, stale-safe        */
+/* ========================================================================== */
+
+function avatarFailureMessage(error, fallback) {
+  if (error && (error.sentinel === 'invalid_avatar' || error.message === 'invalid_avatar' || error.code === 'invalid_avatar')) return PROFILE_AVATAR_FAILED;
+  if (error && error.userMessage) return error.userMessage;
+  if (error && (error.sentinel === 'active_member_required' || error.message === 'active_member_required')) {
+    return 'Профиль сейчас неактивен. Изменение аватара недоступно.';
+  }
+  if (error && error.kind === 'network') return 'Не удалось связаться с сервером. Проверьте подключение и попробуйте ещё раз.';
+  return fallback;
+}
+
+/**
+ * Turn any accepted participant photo into a center-cropped 384×384 WebP
+ * data URL (q0.80). The output must use the strict prefix/base64 form and fit
+ * the backend's 300000-octet cap, otherwise nothing is sent.
+ */
+async function processProfileAvatarImage(file) {
+  const type = String(file && file.type || '').toLowerCase();
+  if (!PROFILE_AVATAR_FILE_TYPES.includes(type)) throw userFacingError('Выберите изображение JPEG, PNG, WebP или GIF.');
+  if (!file || file.size <= 0) throw userFacingError('Файл пуст. Выберите другое изображение.');
+  if (file.size > MAX_AVATAR_FILE_BYTES) throw userFacingError('Файл слишком большой. Максимум — 15 МБ. Выберите изображение поменьше.');
+  let dataUrl;
+  let image;
+  try {
+    dataUrl = await readCharacterFile(file);
+    image = await loadCharacterImage(dataUrl);
+  } catch (error) {
+    if (error && error.userMessage) throw error;
+    throw userFacingError(PROFILE_AVATAR_FAILED);
+  }
+  const sourceWidth = image.naturalWidth || image.width;
+  const sourceHeight = image.naturalHeight || image.height;
+  if (!sourceWidth || !sourceHeight) throw userFacingError('Не удалось определить размер изображения. Выберите другой файл.');
+  if (Math.max(sourceWidth, sourceHeight) > MAX_AVATAR_SOURCE_SIDE) throw userFacingError('Изображение слишком большое по размерам. Выберите файл поменьше.');
+  const canvas = document.createElement('canvas');
+  canvas.width = PROFILE_AVATAR_SIZE;
+  canvas.height = PROFILE_AVATAR_SIZE;
+  let output = '';
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('canvas_unavailable');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    // A warm wine backdrop avoids hard black/white fringes on transparent PNGs.
+    ctx.fillStyle = '#4d0e1b';
+    ctx.fillRect(0, 0, PROFILE_AVATAR_SIZE, PROFILE_AVATAR_SIZE);
+    const scale = Math.max(PROFILE_AVATAR_SIZE / sourceWidth, PROFILE_AVATAR_SIZE / sourceHeight);
+    const drawWidth = sourceWidth * scale;
+    const drawHeight = sourceHeight * scale;
+    ctx.drawImage(image, (PROFILE_AVATAR_SIZE - drawWidth) / 2, (PROFILE_AVATAR_SIZE - drawHeight) / 2, drawWidth, drawHeight);
+    output = canvas.toDataURL('image/webp', PROFILE_AVATAR_WEBP_QUALITY);
+  } catch {
+    throw userFacingError(PROFILE_AVATAR_FAILED);
+  }
+  if (!output || !output.startsWith(AVATAR_DATA_PREFIX)) {
+    throw userFacingError('Браузер не смог подготовить аватар в формате WebP. Откройте The Rescue в актуальной версии Chrome, Edge или Firefox.');
+  }
+  if (output.length > PROFILE_AVATAR_MAX_DATA_LENGTH || !trustedAvatarData(output)) {
+    throw userFacingError('Аватар получился слишком большим. Выберите другое изображение.');
+  }
+  return output;
+}
+
+/**
+ * Propagate a freshly saved/removed own avatar everywhere it is already on
+ * screen, without reloading: topbar, own hero, directory entry, own authored
+ * posts/replies in in-memory feeds and own actor rows in notifications.
+ */
+function applyOwnAvatar(url) {
+  if (!state.user) return;
+  const userId = String(state.user.id);
+  const safe = trustedAvatarData(url);
+  state.user.avatarUrl = safe;
+  if (state.myProfile) state.myProfile.avatarUrl = safe;
+  const ownProfileOpen = Boolean(state.profile.active && state.profile.status === 'ready' && String(state.profile.id) === userId);
+  if (ownProfileOpen) state.profile.avatarUrl = safe;
+  if (dom.userAvatar) {
+    dom.userAvatar.dataset.tone = String(toneFor(state.user.id || state.user.displayName));
+    renderAvatar(dom.userAvatar, state.myProfile?.displayName || state.user.displayName || 'Участник', safe);
+  }
+  let directoryChanged = false;
+  for (const member of state.directory.items) {
+    if (String(member.id) !== userId) continue;
+    if (member.avatarUrl !== safe) { member.avatarUrl = safe; directoryChanged = true; }
+  }
+  for (const item of state.notifications.items) {
+    if (String(item.actorId) === userId && item.actorAvatarUrl !== safe) item.actorAvatarUrl = safe;
+  }
+  let selectedFeedChanged = false;
+  for (const [locationId, feed] of state.feeds) {
+    if (!feed || !feed.posts) continue;
+    for (const post of feed.posts.values()) {
+      if (String(post.authorId) !== userId || post.avatarUrl === safe) continue;
+      post.avatarUrl = safe;
+      if (String(locationId) === String(state.selectedId)) selectedFeedChanged = true;
+    }
+  }
+  if (directoryChanged && state.directory.active) renderMembersDirectory();
+  if (ownProfileOpen) renderProfile();
+  if (selectedFeedChanged && state.selectedId && state.ui.renderedFeedLocation === state.selectedId
+      && !state.welcome.active && !state.profile.active && !state.directory.active
+      && state.feeds.get(state.selectedId)?.loaded) {
+    renderFeedPreserving({ addedIds: [] });
+  }
+  refreshNotificationsUI();
+}
+
+function onProfileAvatarPick() {
+  if (!canManageOwnProfile() || state.avatar.busy) return;
+  const input = dom.profileAvatarInput;
+  if (!input) return;
+  try {
+    input.value = '';
+    input.click();
+  } catch { /* file picker unavailable */ }
+}
+
+async function onProfileAvatarChange() {
+  const input = dom.profileAvatarInput;
+  const file = input && input.files && input.files[0];
+  if (!file || state.avatar.busy) {
+    if (input) { try { input.value = ''; } catch { /* ignore */ } }
+    return;
+  }
+  if (!canManageOwnProfile()) {
+    if (input) { try { input.value = ''; } catch { /* ignore */ } }
+    showToast(PROFILE_AVATAR_FAILED, { error: true });
+    return;
+  }
+  const epoch = state.epoch;
+  const userId = String(state.user.id);
+  const seq = ++avatarWorkSeq;
+  const isCurrent = () => seq === avatarWorkSeq && epoch === state.epoch && state.user && String(state.user.id) === userId;
+  state.avatar = { busy: true };
+  renderProfile();
+  try {
+    const data = await processProfileAvatarImage(file);
+    if (!isCurrent()) return;
+    const saved = await api.updateMyAvatar(data);
+    if (!isCurrent()) return;
+    if (!saved || String(saved.id) !== userId || !saved.avatarUrl) throw userFacingError(PROFILE_AVATAR_FAILED);
+    state.avatar = { busy: false };
+    applyOwnAvatar(saved.avatarUrl);
+    if (epoch === state.epoch) showToast('Аватар профиля обновлён.');
+  } catch (error) {
+    if (!isCurrent()) return;
+    state.avatar = { busy: false };
+    if (isSessionError(error)) { renderProfile(); await handleSessionExpired(); return; }
+    renderProfile();
+    showToast(avatarFailureMessage(error, PROFILE_AVATAR_FAILED), { error: true });
+  } finally {
+    // Reset only after the selected File has been fully read/encoded so the
+    // same image can be chosen again (change fires for identical value).
+    if (input) { try { input.value = ''; } catch { /* ignore */ } }
+  }
+}
+
+async function onProfileAvatarRemove() {
+  if (state.avatar.busy || !canManageOwnProfile()) return;
+  const epoch = state.epoch;
+  const userId = String(state.user.id);
+  const seq = ++avatarWorkSeq;
+  const isCurrent = () => seq === avatarWorkSeq && epoch === state.epoch && state.user && String(state.user.id) === userId;
+  state.avatar = { busy: true };
+  renderProfile();
+  try {
+    const saved = await api.removeMyAvatar();
+    if (!isCurrent()) return;
+    if (!saved || String(saved.id) !== userId || saved.avatarUrl !== null) throw userFacingError('Не удалось удалить аватар. Попробуйте ещё раз.');
+    state.avatar = { busy: false };
+    applyOwnAvatar(null);
+    if (epoch === state.epoch) showToast('Аватар профиля удалён.');
+  } catch (error) {
+    if (!isCurrent()) return;
+    state.avatar = { busy: false };
+    if (isSessionError(error)) { renderProfile(); await handleSessionExpired(); return; }
+    renderProfile();
+    showToast(avatarFailureMessage(error, 'Не удалось удалить аватар. Попробуйте ещё раз.'), { error: true });
   }
 }
 
@@ -5104,7 +6250,9 @@ async function onCharacterSubmit(event) {
       d.sending = false;
       syncCharacterSaveState();
       closeCharacterDialog();
-      showToast(actingOnOther ? `Персонаж добавлен в галерею ${targetOwnerName}.` : 'Персонаж добавлен в галерею.');
+    // Contextual gallery confirmations stay a little longer so they can be read
+    // (and are not lost behind image decoding/render work after the save).
+    showToast(actingOnOther ? `Персонаж добавлен в галерею ${targetOwnerName}.` : 'Персонаж добавлен в галерею.', { duration: 5000 });
     } else {
       const fields = { name, race, age_label: age };
       if (d.avatarData) fields.avatar_data = d.avatarData;
@@ -5119,7 +6267,7 @@ async function onCharacterSubmit(event) {
       d.sending = false;
       syncCharacterSaveState();
       closeCharacterDialog();
-      showToast(actingOnOther ? `Персонаж обновлён в галерее ${targetOwnerName}.` : 'Персонаж обновлён.');
+    showToast(actingOnOther ? `Персонаж обновлён в галерее ${targetOwnerName}.` : 'Персонаж обновлён.', { duration: 5000 });
     }
   } catch (error) {
     if (epoch !== state.epoch) return;
@@ -5185,7 +6333,7 @@ async function onCharacterDeleteConfirm() {
     dom.characterDeleteCancel.disabled = false;
     setBusy(dom.characterDeleteConfirm, false, 'Удаляем…', 'Удалить навсегда');
     closeCharacterDeleteDialog();
-    showToast(own ? 'Персонаж удалён.' : `Персонаж удалён из галереи ${ownerName}.`);
+    showToast(own ? 'Персонаж удалён.' : `Персонаж удалён из галереи ${ownerName}.`, { duration: 5000 });
   } catch (error) {
     if (epoch !== state.epoch) return;
     state.characterDelete.sending = false;
