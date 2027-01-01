@@ -1,6 +1,10 @@
 /* The Rescue · Интерактивный атлас мира.
  * Листы — обычные SVG с data-loc-id на названиях, маркерах, номерах и строках указателя.
- * Клик по любому из них ведёт в канонический маршрут ролевой: ../#/location/<uuid>.
+ * Клик по любому из них ведёт в канонический маршрут ролевой:
+ * ../index.html?embedded=app#/location/<uuid> внутри Android-приложения или
+ * ../index.html#/location/<uuid> на сайте. Явный index.html обязателен:
+ * в APK локальные файлы отдаёт WebView-перехватчик, а не веб-сервер, поэтому
+ * адрес каталога ../ без индексного файла давал бы 404 Not found.
  */
 (() => {
   'use strict';
@@ -35,9 +39,22 @@
 
   const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
 
+  // Встроенный режим Android передаётся ссылкой из SPA в query карты. Он должен
+  // пережить и возврат «В ролевую», и переход к локации/поиску по атласу.
+  const EMBEDDED_APP = new URLSearchParams(window.location.search).get('embedded') === 'app';
+
+  function appHref() {
+    // Явный ../index.html работает и на GitHub Pages, и в appassets WebView.
+    const url = new URL('../index.html', window.location.href);
+    // new URL() отбрасывает query карты; для приложения возвращаем режим сами.
+    if (EMBEDDED_APP) url.searchParams.set('embedded', 'app');
+    return url;
+  }
+
   function locationHref(id) {
-    // ../ from /static/roleplay/map/ → /static/roleplay/ ; the SPA reads the hash.
-    return new URL('../', window.location.href).href + '#/location/' + encodeURIComponent(id);
+    const url = appHref();
+    url.hash = '#/location/' + encodeURIComponent(id);
+    return url.href;
   }
 
   function goToLocation(id) {
@@ -75,7 +92,7 @@
       window.addEventListener('resize', onResize, { passive: true });
     } catch (error) {
       const box = $('atlas-loading');
-      box.innerHTML = '<div class="atlas-error">Не получилось открыть листы атласа. Обновите страницу или вернитесь в ролевую.<br><br><a href="../" style="color:#ffe2a3">← Вернуться в ролевую</a></div>';
+      box.innerHTML = '<div class="atlas-error">Не получилось открыть листы атласа. Обновите страницу или вернитесь в ролевую.<br><br><a href="' + appHref().href + '" style="color:#ffe2a3">← Вернуться в ролевую</a></div>';
       console.error(error);
     }
   }
@@ -472,5 +489,8 @@
     window.location.assign(pick.href);
   });
 
+  // Даже до загрузки листов возврат из атласа ведёт на реальный index.html,
+  // а в Android сохраняет нативную верхнюю панель «← К приложению».
+  document.querySelectorAll('.atlas-brand, .atlas-back').forEach((link) => { link.href = appHref().href; });
   boot();
 })();
