@@ -2468,14 +2468,15 @@ a {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
+  min-width: 0;
 }
 
 .post-action {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
+  min-height: 40px;
   padding: 6px 12px 6px 10px;
   border: 1px solid transparent;
   border-radius: 999px;
@@ -2504,6 +2505,26 @@ a {
   color: var(--oxblood);
   background: rgba(106, 22, 38, 0.09);
   border-color: rgba(106, 22, 38, 0.16);
+}
+
+/* Author edit and wine-toned destructive delete: present for app posts only.
+   The delete affordance stays restrained until hovered/focused. */
+.post-action--edit {
+  color: #6c5147;
+}
+
+.post-action--delete {
+  color: #8a2533;
+}
+
+.post-action--delete:hover {
+  color: #6d1421;
+  background: rgba(154, 31, 43, 0.085);
+  border-color: rgba(154, 31, 43, 0.17);
+}
+
+.post-action--delete:focus-visible {
+  outline-color: #8a2533;
 }
 
 .post__count {
@@ -3457,6 +3478,19 @@ button.reply-quote:focus-visible {
 
   .reply-composer__actions .btn-primary {
     flex: 1;
+  }
+
+  /* Comfortable touch targets for the post footer without forcing a row that
+     can overflow a 320px card: actions wrap inside .post__actions. */
+  .post-action {
+    min-height: 44px;
+    padding: 8px 11px 8px 9px;
+    gap: 5px;
+  }
+
+  .post__actions {
+    gap: 4px;
+    max-width: 100%;
   }
 
   .feed-empty {
@@ -6820,5 +6854,108 @@ button.user-chip:focus-visible {
   .profile-admin-bar .btn {
     width: 100%;
     justify-content: center;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   1.9 · Post edit + delete dialogs (ivory paper, oxblood ink, antique gold)
+   -------------------------------------------------------------------------- */
+.dialog--post-edit {
+  max-width: min(640px, calc(100vw - 28px));
+}
+
+.dialog--post-edit .dialog__intro {
+  margin-bottom: 16px;
+}
+
+.post-edit__input {
+  min-height: 190px;
+  max-height: min(48dvh, 420px);
+  overflow-y: auto;
+  resize: vertical;
+  line-height: 1.58;
+}
+
+.dialog--post-edit .field {
+  margin-bottom: 0;
+}
+
+.dialog--post-edit .field__hint {
+  margin-top: 0;
+}
+
+.dialog--post-edit .form-error {
+  margin-bottom: 16px;
+}
+
+#post-edit-form-error:not([hidden]) + .field {
+  margin-top: 2px;
+}
+
+.post-delete__preview {
+  position: relative;
+  margin: 0 0 14px;
+  padding: 11px 14px 12px 15px;
+  overflow: hidden;
+  border: 1px solid rgba(106, 22, 38, 0.11);
+  border-left: 3px solid var(--oxblood);
+  border-radius: 0 13px 13px 0;
+  background: linear-gradient(135deg, rgba(255, 248, 235, 0.96), rgba(247, 233, 213, 0.72));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.62);
+}
+
+.post-delete__author {
+  display: block;
+  overflow-wrap: anywhere;
+  font-family: var(--font-display);
+  font-size: 15.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.022em;
+  color: #5a1522;
+}
+
+.post-delete__snippet {
+  display: -webkit-box;
+  margin: 4px 0 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 14.5px;
+  line-height: 1.52;
+  color: #47322b;
+}
+
+.dialog--post-delete .dialog__intro {
+  overflow-wrap: anywhere;
+  color: #5e433a;
+}
+
+@media (max-width: 640px) {
+  .dialog--post-edit .dialog__panel {
+    padding-bottom: 18px;
+  }
+
+  .post-edit__input {
+    min-height: 168px;
+    max-height: 38dvh;
+  }
+
+  .dialog--post-delete .dialog__actions .btn-danger {
+    flex: 1.35;
+  }
+}
+
+@media (max-width: 360px) {
+  .post-delete__preview {
+    padding: 10px 11px 11px 12px;
+  }
+
+  .dialog--post-delete .dialog__actions .btn {
+    font-size: 13.5px;
+    padding-left: 9px;
+    padding-right: 9px;
   }
 }
