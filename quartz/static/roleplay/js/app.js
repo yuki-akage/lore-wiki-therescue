@@ -66,6 +66,14 @@ const state = {
     existingAvatar: '', avatarData: null, processing: false, processingSeq: 0, sending: false,
   },
   characterDelete: { open: false, id: null, ownerId: null, ownerName: '', own: true, sending: false },
+  // Post editing/deletion: separate dialogs with request-scoped state. All
+  // ownership/moderation checks are repeated here as UI convenience only;
+  // the edit_post/delete_post RPCs remain authoritative.
+  postEdit: { open: false, id: null, locationId: null, isReply: false, original: '', draft: '', sending: false },
+  postDelete: {
+    open: false, id: null, locationId: null, isReply: false, isOwn: true,
+    authorName: '', snippet: '', replyCount: 0, sending: false,
+  },
   ui: {
     expiring: false,
     catalogOpen: false,
@@ -87,6 +95,13 @@ let catalogMq = null;
 let toastTimer = null;
 let highlightTimer = null;
 let highlightedNode = null;
+// Monotonic request tokens make late edit/delete responses harmless after a
+// dialog was closed, reopened for another post or reset by navigation/logout.
+let postEditSeq = 0;
+let postDeleteSeq = 0;
+// Rows this session successfully deleted never come back from a stale poll
+// that was already in flight when delete_post committed.
+const deletedPostTombstones = new Set();
 
 /* Catalog geography: one stable section per world region (seed + free text). */
 /* <catalog-places> */
@@ -339,6 +354,29 @@ function cacheStaticDom() {
     characterDeleteClose: $('character-delete-close'),
     characterDeleteCancel: $('character-delete-cancel'),
     characterDeleteConfirm: $('character-delete-confirm'),
+    postEditDialog: $('post-edit-dialog'),
+    postEditForm: $('post-edit-form'),
+    postEditFormError: $('post-edit-form-error'),
+    postEditEyebrow: $('post-edit-eyebrow'),
+    postEditTitle: $('post-edit-title'),
+    postEditIntro: $('post-edit-intro'),
+    postEditLabel: $('post-edit-label'),
+    postEditInput: $('post-edit-input'),
+    postEditCount: $('post-edit-count'),
+    postEditError: $('post-edit-error'),
+    postEditClose: $('post-edit-close'),
+    postEditCancel: $('post-edit-cancel'),
+    postEditSave: $('post-edit-save'),
+    postDeleteDialog: $('post-delete-dialog'),
+    postDeleteEyebrow: $('post-delete-eyebrow'),
+    postDeleteTitle: $('post-delete-title'),
+    postDeleteAuthor: $('post-delete-author'),
+    postDeleteSnippet: $('post-delete-snippet'),
+    postDeleteText: $('post-delete-text'),
+    postDeleteError: $('post-delete-error'),
+    postDeleteClose: $('post-delete-close'),
+    postDeleteCancel: $('post-delete-cancel'),
+    postDeleteConfirm: $('post-delete-confirm'),
     toasts: $('toasts'),
     embeddedBar: $('embedded-bar'),
     embeddedBack: $('embedded-back'),
@@ -444,6 +482,39 @@ function bindStaticEvents() {
   });
   dom.characterDeleteDialog.addEventListener('click', (event) => {
     if (event.target === dom.characterDeleteDialog && !state.characterDelete.sending) closeCharacterDeleteDialog();
+  });
+
+  // Post edit dialog (author only)
+  dom.postEditForm.addEventListener('submit', onPostEditSubmit);
+  dom.postEditInput.addEventListener('input', onPostEditInput);
+  dom.postEditInput.addEventListener('blur', onPostEditBlur);
+  dom.postEditClose.addEventListener('click', () => closePostEditDialog());
+  dom.postEditCancel.addEventListener('click', () => closePostEditDialog());
+  dom.postEditDialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    if (!state.postEdit.sending) closePostEditDialog();
+  });
+  dom.postEditDialog.addEventListener('close', () => {
+    // Native close paths (e.g. browser dismiss) still reset our state.
+    if (state.postEdit.open && !state.postEdit.sending) resetPostEditDialog({ restoreFocus: false });
+  });
+  dom.postEditDialog.addEventListener('click', (event) => {
+    if (event.target === dom.postEditDialog && !state.postEdit.sending) closePostEditDialog();
+  });
+
+  // Post delete confirmation (own post or confirmed moderator/admin)
+  dom.postDeleteConfirm.addEventListener('click', onPostDeleteConfirm);
+  dom.postDeleteClose.addEventListener('click', () => closePostDeleteDialog());
+  dom.postDeleteCancel.addEventListener('click', () => closePostDeleteDialog());
+  dom.postDeleteDialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    if (!state.postDelete.sending) closePostDeleteDialog();
+  });
+  dom.postDeleteDialog.addEventListener('close', () => {
+    if (state.postDelete.open && !state.postDelete.sending) resetPostDeleteDialog({ restoreFocus: false });
+  });
+  dom.postDeleteDialog.addEventListener('click', (event) => {
+    if (event.target === dom.postDeleteDialog && !state.postDelete.sending) closePostDeleteDialog();
   });
 
   // Global
@@ -968,7 +1039,15 @@ function resetWorkspace({ clearDrafts = false } = {}) {
     existingAvatar: '', avatarData: null, processing: false, processingSeq: 0, sending: false,
   };
   state.characterDelete = { open: false, id: null, ownerId: null, ownerName: '', own: true, sending: false };
-  for (const dialog of [dom.profileDialog, dom.characterDialog, dom.characterDeleteDialog]) {
+  state.postEdit = { open: false, id: null, locationId: null, isReply: false, original: '', draft: '', sending: false };
+  state.postDelete = {
+    open: false, id: null, locationId: null, isReply: false, isOwn: true,
+    authorName: '', snippet: '', replyCount: 0, sending: false,
+  };
+  postEditSeq += 1;
+  postDeleteSeq += 1;
+  deletedPostTombstones.clear();
+  for (const dialog of [dom.profileDialog, dom.characterDialog, dom.characterDeleteDialog, dom.postEditDialog, dom.postDeleteDialog]) {
     if (dialog && dialog.open) { try { dialog.close(); } catch { /* ignore */ } }
   }
   if (dom.profileView) {
@@ -1219,6 +1298,9 @@ function routeAfterInitialLoad() {
 
 function handleRouteChange() {
   if (!state.user) return;
+  // Any route change leaves post dialogs behind; a late RPC completion is
+  // ignored for dialog/focus/toast purposes by its captured request token.
+  closePostDialogsForNavigation();
   const route = parseHashRoute(location.hash);
   if (route.view === 'home') {
     if (location.hash !== '#/welcome') replaceHashSilently('#/welcome');
@@ -1491,6 +1573,7 @@ function selectLocation(id) {
 function activateLocation(id, { fromRoute = true } = {}) {
   const loc = getLocation(id);
   if (!loc) return;
+  closePostDialogsForNavigation();
   if (state.pendingPostJump && state.pendingPostJump.locationId !== String(id)) state.pendingPostJump = null;
   if (state.profile.active) closeProfileView();
   if (state.directory.active) closeDirectoryView();
@@ -1953,7 +2036,11 @@ async function loadFeed(locationId, { reason = 'poll', force = false } = {}) {
         ? await api.listPostsSince(locationId, cursor)
         : await api.listPosts(locationId);
       if (epoch !== state.epoch) return { ok: false, stale: true };
-      const merged = mergePosts([...feed.posts.values()], incoming);
+      // A poll launched before our delete_post committed may still contain the
+      // deleted row; successful deletions are tombstoned for this session so
+      // neither that stale response nor any later merge can resurrect it.
+      const incomingPosts = incoming.filter((post) => !deletedPostTombstones.has(String(post.id)));
+      const merged = mergePosts([...feed.posts.values()], incomingPosts);
       feed.posts = new Map(merged.posts.map((post) => [post.id, post]));
       const added = merged.addedIds;
       feed.loaded = true;
@@ -2256,6 +2343,24 @@ function buildPostNode(post, { isRoot, thread, feed, addedSet, entry = null }) {
     'aria-expanded': activeId === post.id ? 'true' : 'false',
     'aria-controls': activeId === post.id ? 'reply-composer' : null,
   }, icon('reply'), 'Ответить'));
+  const kindAcc = isReply ? 'ответ' : 'публикацию';
+  // Controls are rendered only for app posts. Editing is strictly author-only;
+  // moderation deletion appears for another member's app post only after the
+  // own profile has confirmed admin/moderator. Archive rows (VK/legacy) never
+  // receive either control, even for an administrator.
+  if (canEditPost(post)) {
+    actions.appendChild(el('button', {
+      type: 'button', class: 'post-action post-action--edit', 'data-action': 'edit-post', 'data-post-id': post.id,
+      'aria-label': `Редактировать ${kindAcc}: ${authorName}`,
+    }, icon('edit'), 'Редактировать'));
+  }
+  if (canDeletePost(post)) {
+    const moderate = !isOwnPost(post);
+    actions.appendChild(el('button', {
+      type: 'button', class: 'post-action post-action--delete', 'data-action': 'delete-post', 'data-post-id': post.id,
+      'aria-label': moderate ? `Удалить ${kindAcc} участника ${authorName}` : `Удалить ${kindAcc}: ${authorName}`,
+    }, icon('trash'), 'Удалить'));
+  }
   footer.appendChild(actions);
 
   const count = isRoot
@@ -2364,6 +2469,10 @@ function onFeedClick(event) {
   const action = actionEl.dataset.action;
   if (action === 'reply') {
     handleReplyClick(actionEl.dataset.postId);
+  } else if (action === 'edit-post') {
+    openPostEditDialog(actionEl.dataset.postId);
+  } else if (action === 'delete-post') {
+    openPostDeleteDialog(actionEl.dataset.postId);
   } else if (action === 'remove-recipient') {
     removeReplyRecipient(actionEl.dataset.postId);
   } else if (action === 'jump') {
@@ -2671,6 +2780,484 @@ function resolvePendingPostJump({ afterLoad = false } = {}) {
     showToast('Ответ пока не загрузился. Возможно, он был удалён или ещё не доехал до ленты.', { error: true, duration: 4500 });
   }
   return false;
+}
+
+/* ========================================================================== */
+/* Posts: author edit + author/moderation deletion                            */
+/* ========================================================================== */
+
+function postDeleteConfirmLabel(isReply) {
+  return isReply ? 'Удалить ответ' : 'Удалить публикацию';
+}
+
+function focusPostAction(postId, action) {
+  if (!postId || !action) return;
+  try {
+    const node = findRenderedPost(String(postId));
+    const btn = node ? node.querySelector(`[data-action="${action}"]`) : null;
+    if (btn) btn.focus({ preventScroll: true });
+  } catch { /* focus restoration is best-effort */ }
+}
+
+/* ---------------------------------- edit --------------------------------- */
+
+function syncPostEditControls() {
+  const d = state.postEdit;
+  const len = String(d.draft ?? '').length;
+  const max = LIMITS.postMax;
+  if (dom.postEditCount) {
+    dom.postEditCount.textContent = `${formatInt(len)} / ${formatInt(max)}`;
+    counterClasses(dom.postEditCount, len, max);
+  }
+  if (dom.postEditInput) dom.postEditInput.disabled = Boolean(d.sending);
+  if (dom.postEditClose) dom.postEditClose.disabled = Boolean(d.sending);
+  if (dom.postEditCancel) dom.postEditCancel.disabled = Boolean(d.sending);
+  if (dom.postEditSave) dom.postEditSave.disabled = Boolean(d.sending) || !String(d.draft ?? '').trim();
+}
+
+function clearPostEditErrors() {
+  if (dom.postEditError) setFieldError(dom.postEditInput, dom.postEditError, '');
+  if (dom.postEditFormError) {
+    dom.postEditFormError.textContent = '';
+    dom.postEditFormError.hidden = true;
+  }
+}
+
+function showPostEditFormError(text) {
+  if (!dom.postEditFormError) return;
+  dom.postEditFormError.textContent = text;
+  dom.postEditFormError.hidden = !text;
+}
+
+function resetPostEditDialog({ restoreFocus = false } = {}) {
+  const previousId = state.postEdit?.id || null;
+  postEditSeq += 1;
+  state.postEdit = { open: false, id: null, locationId: null, isReply: false, original: '', draft: '', sending: false };
+  if (dom.postEditDialog) {
+    if (dom.postEditDialog.open) { try { dom.postEditDialog.close(); } catch { /* ignore */ } }
+    else dom.postEditDialog.removeAttribute('open');
+  }
+  if (dom.postEditSave) setBusy(dom.postEditSave, false, 'Сохраняем…', 'Сохранить');
+  if (dom.postEditInput) dom.postEditInput.disabled = false;
+  if (dom.postEditClose) dom.postEditClose.disabled = false;
+  if (dom.postEditCancel) dom.postEditCancel.disabled = false;
+  if (dom.postEditSave) dom.postEditSave.disabled = true;
+  if (dom.postEditInput) dom.postEditInput.value = '';
+  clearPostEditErrors();
+  if (dom.postEditCount) {
+    dom.postEditCount.textContent = `0 / ${formatInt(LIMITS.postMax)}`;
+    dom.postEditCount.classList.remove('is-near', 'is-full');
+  }
+  if (restoreFocus && previousId) focusPostAction(previousId, 'edit-post');
+}
+
+/** Close the edit dialog. Escape/backdrop/cancel are ignored while sending. */
+function closePostEditDialog({ force = false } = {}) {
+  if (state.postEdit.sending && !force) return;
+  resetPostEditDialog({ restoreFocus: !force });
+}
+
+function openPostEditDialog(postId) {
+  if (!postId || !state.user || !state.selectedId || state.postEdit.open) return;
+  const feed = getFeed(state.selectedId);
+  const post = feed.posts.get(String(postId));
+  if (!post || !canEditPost(post)) return;
+  if (typeof dom.postEditDialog.showModal !== 'function' && dom.postEditDialog.open) return;
+  const isReply = Boolean(post.replyToId);
+  const locationId = state.selectedId;
+  postEditSeq += 1;
+  state.postEdit = {
+    open: true, id: post.id, locationId, isReply, original: post.body, draft: post.body,
+    sending: false, requestSeq: postEditSeq,
+  };
+  dom.postEditEyebrow.textContent = isReply ? 'Ваш ответ' : 'Ваша публикация';
+  dom.postEditTitle.textContent = isReply ? 'Редактировать ответ' : 'Редактировать публикацию';
+  dom.postEditLabel.textContent = isReply ? 'Текст ответа' : 'Текст публикации';
+  dom.postEditIntro.textContent = isReply
+    ? 'Изменения сразу появятся в ленте, а ответ будет отмечен пометкой «изменено». Автор и дата ответа сохранятся.'
+    : 'Изменения сразу появятся в ленте, а публикация будет отмечена пометкой «изменено». Автор и дата публикации сохранятся.';
+  dom.postEditInput.maxLength = LIMITS.postMax;
+  dom.postEditInput.value = post.body;
+  dom.postEditInput.disabled = false;
+  dom.postEditInput.removeAttribute('aria-invalid');
+  dom.postEditError.textContent = '';
+  dom.postEditError.hidden = true;
+  showPostEditFormError('');
+  dom.postEditClose.disabled = false;
+  dom.postEditCancel.disabled = false;
+  setBusy(dom.postEditSave, false, 'Сохраняем…', 'Сохранить');
+  syncPostEditControls();
+  if (typeof dom.postEditDialog.showModal === 'function') dom.postEditDialog.showModal();
+  else dom.postEditDialog.setAttribute('open', '');
+  window.requestAnimationFrame(() => {
+    try {
+      dom.postEditInput.focus({ preventScroll: true });
+      const end = dom.postEditInput.value.length;
+      dom.postEditInput.setSelectionRange(end, end);
+      dom.postEditInput.scrollTop = 0;
+    } catch { /* ignore */ }
+  });
+}
+
+function onPostEditInput() {
+  const d = state.postEdit;
+  if (!d.open || d.sending) return;
+  d.draft = dom.postEditInput.value;
+  // Typing clears stale validation/server errors; the counter and save state
+  // update live, including the NBSP-grouped 20 000 limit.
+  clearPostEditErrors();
+  syncPostEditControls();
+}
+
+function onPostEditBlur() {
+  const d = state.postEdit;
+  if (!d.open || d.sending) return;
+  if (!String(d.draft ?? '').trim()) setFieldError(dom.postEditInput, dom.postEditError, 'Текст публикации не может быть пустым.');
+}
+
+/**
+ * Merge the normalized row returned by edit_post into the local feed map.
+ * Author fields come from the view; local-only state already on the row is
+ * preserved by the spread. Replies quoting this post get the new quote body
+ * immediately, before the background full-feed reconciliation arrives.
+ */
+function applyLocalPostEdit(locationId, editedId, updated) {
+  const feed = state.feeds.get(locationId);
+  if (!feed || !updated) return;
+  const id = String(editedId);
+  const existing = feed.posts.get(id);
+  if (!existing) return;
+  const merged = { ...existing, ...updated };
+  feed.posts.set(id, merged);
+  for (const [replyId, reply] of Array.from(feed.posts.entries())) {
+    if (replyId === id) continue;
+    if (reply.replyToId && String(reply.replyToId) === id) {
+      feed.posts.set(replyId, {
+        ...reply,
+        replyBody: merged.body,
+        replyAuthor: merged.authorDisplay || reply.replyAuthor || existing.authorDisplay || null,
+      });
+    }
+  }
+}
+
+async function onPostEditSubmit(event) {
+  event.preventDefault();
+  const d = state.postEdit;
+  if (!d.open || d.sending) return;
+  // Read the live field value so programmatic/paste edge cases cannot leave
+  // state.postEdit.draft behind the textarea.
+  d.draft = dom.postEditInput.value;
+  const body = d.draft.trim();
+  clearPostEditErrors();
+  if (!body) {
+    setFieldError(dom.postEditInput, dom.postEditError, 'Текст публикации не может быть пустым.');
+    syncPostEditControls();
+    try { dom.postEditInput.focus(); } catch { /* ignore */ }
+    return;
+  }
+  if (body.length > LIMITS.postMax) {
+    setFieldError(dom.postEditInput, dom.postEditError, `Текст публикации не может превышать ${formatInt(LIMITS.postMax)} символов.`);
+    syncPostEditControls();
+    try { dom.postEditInput.focus(); } catch { /* ignore */ }
+    return;
+  }
+  // Saving an unchanged text is a harmless no-op: close without any RPC and
+  // therefore without touching edited_at.
+  if (body === String(d.original ?? '').trim()) {
+    closePostEditDialog();
+    return;
+  }
+  const { id, locationId, isReply, requestSeq } = d;
+  const epoch = state.epoch;
+  d.sending = true;
+  syncPostEditControls();
+  setBusy(dom.postEditSave, true, 'Сохраняем…', 'Сохранить');
+  syncPostEditControls();
+  try {
+    const updated = await api.updatePost(id, body);
+    if (epoch !== state.epoch) return;
+    // Even if the dialog was dismissed by navigation, the server committed:
+    // keep the cached feed row and local quotes truthful for that location.
+    applyLocalPostEdit(locationId, id, updated);
+    const sameDialog = state.postEdit.open && state.postEdit.sending
+      && state.postEdit.requestSeq === requestSeq && String(state.postEdit.id) === String(id)
+      && state.postEdit.locationId === locationId;
+    if (!sameDialog) return;
+    resetPostEditDialog({ restoreFocus: false });
+    const feed = state.feeds.get(locationId);
+    if (feed) feed.statusInfo = { kind: 'updated', text: `Обновлено в ${nowClock()}` };
+    if (state.selectedId === locationId && !state.welcome.active) {
+      if (state.ui.renderedFeedLocation === locationId) renderFeedPreserving({ addedIds: [] });
+      else renderFeed();
+      renderFeedStatus();
+      updateLocationStats(locationId);
+    }
+    focusPostAction(id, 'edit-post');
+    showToast(isReply ? 'Ответ обновлён.' : 'Публикация обновлена.');
+    // Reconcile the whole location (other members' quotes, edited_at, author
+    // projection). Errors are already handled inside loadFeed.
+    void loadFeed(locationId, { reason: 'manual', force: true }).catch(() => {});
+  } catch (error) {
+    if (epoch !== state.epoch) return;
+    const current = state.postEdit;
+    if (!current.open || current.requestSeq !== requestSeq || !current.sending) return;
+    current.sending = false;
+    setBusy(dom.postEditSave, false, 'Сохраняем…', 'Сохранить');
+    syncPostEditControls();
+    if (isSessionError(error)) {
+      await handleSessionExpired();
+      return;
+    }
+    // Keep the draft in the textarea so the author can retry or copy it.
+    showPostEditFormError(humanizeError(error, 'editPost'));
+    try { dom.postEditInput.focus(); } catch { /* ignore */ }
+  }
+}
+
+/* --------------------------------- delete -------------------------------- */
+
+/** Count every descendant of a post in the current in-memory feed (cycle-safe). */
+function countPostDescendants(feed, postId) {
+  if (!feed || !postId) return 0;
+  const id = String(postId);
+  const children = new Map();
+  for (const post of feed.posts.values()) {
+    if (!post || post.id === null || post.id === undefined) continue;
+    const parent = post.replyToId === null || post.replyToId === undefined ? '' : String(post.replyToId);
+    if (!parent || parent === String(post.id)) continue;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(String(post.id));
+  }
+  const seen = new Set([id]);
+  const queue = [id];
+  let count = 0;
+  while (queue.length) {
+    const current = queue.shift();
+    for (const child of children.get(current) || []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      count += 1;
+      queue.push(child);
+    }
+  }
+  return count;
+}
+
+function makePostDeleteSnippet(text, max = 180) {
+  const flat = singleLine(String(text ?? '')).trim();
+  if (flat.length <= max) return flat;
+  return `${flat.slice(0, max - 1).trimEnd()}…`;
+}
+
+function buildPostDeleteText({ isReply, isOwn, authorName, descendantCount }) {
+  let first;
+  if (isOwn) first = isReply ? 'Ответ будет удалён безвозвратно.' : 'Публикация будет удалена безвозвратно.';
+  else {
+    first = isReply
+      ? `Ответ участника ${authorName} будет удалён безвозвратно.`
+      : `Публикация участника ${authorName} будет удалена безвозвратно.`;
+  }
+  if (descendantCount > 0) {
+    // Only the selected row is deleted; every descendant stays in the feed.
+    return `${first} Ответы ниже (${descendantCount}) останутся в ленте как самостоятельные публикации. Это действие нельзя отменить.`;
+  }
+  return `${first} Это действие нельзя отменить.`;
+}
+
+function resetPostDeleteDialog({ restoreFocus = false } = {}) {
+  const previousId = state.postDelete?.id || null;
+  const previousReply = Boolean(state.postDelete?.isReply);
+  postDeleteSeq += 1;
+  state.postDelete = {
+    open: false, id: null, locationId: null, isReply: false, isOwn: true,
+    authorName: '', snippet: '', replyCount: 0, sending: false,
+  };
+  if (dom.postDeleteDialog) {
+    if (dom.postDeleteDialog.open) { try { dom.postDeleteDialog.close(); } catch { /* ignore */ } }
+    else dom.postDeleteDialog.removeAttribute('open');
+  }
+  if (dom.postDeleteClose) dom.postDeleteClose.disabled = false;
+  if (dom.postDeleteCancel) dom.postDeleteCancel.disabled = false;
+  if (dom.postDeleteConfirm) setBusy(dom.postDeleteConfirm, false, 'Удаляем…', postDeleteConfirmLabel(previousReply));
+  if (dom.postDeleteError) {
+    dom.postDeleteError.textContent = '';
+    dom.postDeleteError.hidden = true;
+  }
+  if (restoreFocus && previousId) focusPostAction(previousId, 'delete-post');
+}
+
+/** Close the confirmation dialog; Escape/backdrop/cancel wait while sending. */
+function closePostDeleteDialog({ force = false } = {}) {
+  if (state.postDelete.sending && !force) return;
+  resetPostDeleteDialog({ restoreFocus: !force });
+}
+
+function openPostDeleteDialog(postId) {
+  if (!postId || !state.user || !state.selectedId || state.postDelete.open) return;
+  const feed = getFeed(state.selectedId);
+  const post = feed.posts.get(String(postId));
+  if (!post || !canDeletePost(post)) return;
+  if (typeof dom.postDeleteDialog.showModal !== 'function' && dom.postDeleteDialog.open) return;
+  const isReply = Boolean(post.replyToId);
+  const isOwn = isOwnPost(post);
+  const authorName = post.authorDisplay || 'Участник';
+  // Count all descendants, not just direct children: only the selected row is
+  // deleted and grandchildren stay under their promoted parent.
+  const descendantCount = countPostDescendants(feed, post.id);
+  const locationId = state.selectedId;
+  postDeleteSeq += 1;
+  state.postDelete = {
+    open: true, id: post.id, locationId, isReply, isOwn, authorName,
+    snippet: makePostDeleteSnippet(post.body), replyCount: descendantCount,
+    sending: false, requestSeq: postDeleteSeq,
+  };
+  dom.postDeleteEyebrow.textContent = isOwn ? 'Подтверждение' : 'Модерация';
+  dom.postDeleteTitle.textContent = isReply ? 'Удалить ответ?' : 'Удалить публикацию?';
+  dom.postDeleteAuthor.textContent = authorName;
+  dom.postDeleteSnippet.textContent = state.postDelete.snippet || 'Текст недоступен.';
+  dom.postDeleteText.textContent = buildPostDeleteText({ isReply, isOwn, authorName, descendantCount });
+  dom.postDeleteError.textContent = '';
+  dom.postDeleteError.hidden = true;
+  dom.postDeleteClose.disabled = false;
+  dom.postDeleteCancel.disabled = false;
+  setBusy(dom.postDeleteConfirm, false, 'Удаляем…', postDeleteConfirmLabel(isReply));
+  if (typeof dom.postDeleteDialog.showModal === 'function') dom.postDeleteDialog.showModal();
+  else dom.postDeleteDialog.setAttribute('open', '');
+  window.requestAnimationFrame(() => {
+    try { dom.postDeleteCancel.focus({ preventScroll: true }); } catch { /* ignore */ }
+  });
+}
+
+/**
+ * Reconcile local reply drafts after a post disappears. A draft whose primary
+ * target was deleted moves intact (text + retry guid) to the next addressee;
+ * the deleted id is dropped from every other recipient list. Sending is reset
+ * so the composer can never stay stuck on a deleted target.
+ */
+function pruneReplyDraftsAfterDelete(deletedId) {
+  const del = String(deletedId);
+  const map = state.reply.drafts;
+  const activeKey = state.reply.activePostId === null || state.reply.activePostId === undefined
+    ? null : String(state.reply.activePostId);
+  for (const [key, draft] of Array.from(map.entries())) {
+    const keyStr = String(key);
+    if (!draft || !Array.isArray(draft.targets) || draft.targets.length === 0) {
+      if (keyStr === del) {
+        map.delete(key);
+        if (activeKey === del) state.reply.activePostId = null;
+      }
+      continue;
+    }
+    if (keyStr === del) {
+      const remaining = draft.targets.map(String).filter((targetId) => targetId !== del);
+      map.delete(key);
+      if (remaining.length) {
+        const promoted = { ...draft, targets: remaining, sending: false, error: null };
+        map.set(remaining[0], promoted);
+        if (activeKey === del) state.reply.activePostId = remaining[0];
+      } else if (activeKey === del) {
+        state.reply.activePostId = null;
+      }
+    } else {
+      const remaining = draft.targets.filter((targetId) => String(targetId) !== del);
+      if (remaining.length !== draft.targets.length) draft.targets = remaining;
+      if (!remaining.length && activeKey === keyStr) state.reply.activePostId = null;
+    }
+  }
+  if (activeKey === del && String(state.reply.activePostId ?? '') === del) state.reply.activePostId = null;
+}
+
+/**
+ * Apply the server-confirmed deletion to the local feed: remove exactly the
+ * selected row, promote its direct children to roots with no quote/extra
+ * recipients, and strip the deleted id from other replies' recipient lists.
+ * Grandchildren are untouched and stay below their now-root parent.
+ */
+function applyLocalPostDelete(locationId, deletedId) {
+  const id = String(deletedId);
+  deletedPostTombstones.add(id);
+  const feed = state.feeds.get(locationId);
+  if (feed) {
+    feed.posts.delete(id);
+    for (const [postId, post] of Array.from(feed.posts.entries())) {
+      let next = post;
+      if (post.replyToId !== null && post.replyToId !== undefined && String(post.replyToId) === id) {
+        next = {
+          ...post,
+          replyToId: null, replyAuthor: null, replyBody: null, replyCreatedAt: null, replyTargetIds: [],
+        };
+      } else if (Array.isArray(post.replyTargetIds) && post.replyTargetIds.some((targetId) => String(targetId) === id)) {
+        next = { ...post, replyTargetIds: post.replyTargetIds.filter((targetId) => String(targetId) !== id) };
+      }
+      if (next !== post) feed.posts.set(postId, next);
+    }
+  }
+  pruneReplyDraftsAfterDelete(id);
+  if (state.postEdit.open && String(state.postEdit.id) === id) resetPostEditDialog({ restoreFocus: false });
+}
+
+async function onPostDeleteConfirm() {
+  const d = state.postDelete;
+  if (!d.open || !d.id || d.sending) return;
+  const { id, locationId, isReply, isOwn, authorName, requestSeq } = d;
+  const epoch = state.epoch;
+  d.sending = true;
+  dom.postDeleteClose.disabled = true;
+  dom.postDeleteCancel.disabled = true;
+  setBusy(dom.postDeleteConfirm, true, 'Удаляем…', postDeleteConfirmLabel(isReply));
+  dom.postDeleteError.hidden = true;
+  dom.postDeleteError.textContent = '';
+  try {
+    const result = await api.deletePost(id);
+    if (epoch !== state.epoch) return;
+    const sameDialog = state.postDelete.open && state.postDelete.sending && state.postDelete.requestSeq === requestSeq;
+    // The server is authoritative and the row is gone even if navigation
+    // closed the dialog meanwhile: reconcile both local feed and drafts.
+    const deletedId = result && result.deletedId ? result.deletedId : id;
+    if (sameDialog) resetPostDeleteDialog({ restoreFocus: false });
+    applyLocalPostDelete(locationId, deletedId);
+    if (state.selectedId === locationId && !state.welcome.active) {
+      if (state.ui.renderedFeedLocation === locationId) renderFeedPreserving({ addedIds: [] });
+      else renderFeed();
+      const feed = state.feeds.get(locationId);
+      if (feed) feed.statusInfo = { kind: 'updated', text: `Обновлено в ${nowClock()}` };
+      renderFeedStatus();
+      updateLocationStats(locationId);
+    }
+    if (sameDialog) {
+      if (isOwn) showToast(isReply ? 'Ответ удалён.' : 'Публикация удалена.');
+      else showToast(isReply ? `Ответ участника ${authorName} удалён.` : `Публикация участника ${authorName} удалена.`);
+    }
+    // Full reconciliation picks up server-side promotion flags and recipient
+    // cleanup on descendants; the deleted id stays tombstoned locally.
+    void loadFeed(locationId, { reason: 'manual', force: true }).catch(() => {});
+  } catch (error) {
+    if (epoch !== state.epoch) return;
+    const current = state.postDelete;
+    if (!current.open || current.requestSeq !== requestSeq || !current.sending) return;
+    current.sending = false;
+    dom.postDeleteClose.disabled = false;
+    dom.postDeleteCancel.disabled = false;
+    setBusy(dom.postDeleteConfirm, false, 'Удаляем…', postDeleteConfirmLabel(isReply));
+    if (isSessionError(error)) {
+      await handleSessionExpired();
+      return;
+    }
+    dom.postDeleteError.textContent = humanizeError(error, 'deletePost');
+    dom.postDeleteError.hidden = false;
+    const code = String(error?.sentinel || error?.code || error?.message || '').toLowerCase();
+    if (code === 'post_not_found') {
+      // Someone else already deleted it: refresh so the stale card disappears.
+      void loadFeed(locationId, { reason: 'manual', force: true }).catch(() => {});
+    }
+  }
+}
+
+/** Logout/session expiry and every route change close both modal dialogs. */
+function closePostDialogsForNavigation() {
+  if (state.postEdit?.open || state.postEdit?.sending) resetPostEditDialog({ restoreFocus: false });
+  if (state.postDelete?.open || state.postDelete?.sending) resetPostDeleteDialog({ restoreFocus: false });
 }
 
 /* ========================================================================== */
@@ -3229,6 +3816,40 @@ function isAdmin() {
   return Boolean(state.user && state.myProfile?.role === 'admin');
 }
 
+/**
+ * UI authorization mirrors for post actions. These only decide which buttons
+ * to render: edit_post/delete_post re-check the same rules on the server.
+ * state.myProfile is populated exclusively from the signed-in member's own
+ * profile row, so an unconfirmed / stale role can never unlock moderation.
+ */
+function isConfirmedModerator() {
+  if (!state.user || !state.myProfile) return false;
+  if (state.myProfile.id && String(state.myProfile.id) !== String(state.user.id)) return false;
+  return state.myProfile.role === 'admin' || state.myProfile.role === 'moderator';
+}
+
+function isOwnPost(post) {
+  if (!state.user || !post || post.authorId === null || post.authorId === undefined) return false;
+  return String(post.authorId) === String(state.user.id);
+}
+
+/** VK / legacy import rows are never editable or deletable from the UI. */
+function isProtectedArchivePost(post) {
+  if (!post || post.archive) return true;
+  if (post.legacyCommentId !== null && post.legacyCommentId !== undefined) return true;
+  const source = String(post.source ?? '').trim().toLowerCase();
+  return /(^|[_\-\s])(vk|archive|legacy|import|migrat)/i.test(source);
+}
+
+function canEditPost(post) {
+  return Boolean(state.user && post && !isProtectedArchivePost(post) && isOwnPost(post));
+}
+
+function canDeletePost(post) {
+  if (!state.user || !post || isProtectedArchivePost(post)) return false;
+  return isOwnPost(post) || isConfirmedModerator();
+}
+
 /** Show admin-only controls only for a confirmed admin; everyone else keeps them hidden. */
 function syncAdminUi() {
   const admin = isAdmin();
@@ -3260,6 +3881,12 @@ function applyOwnProfile(profile) {
   }
   updateUserChip();
   syncAdminUi();
+  if (role !== previousRole && state.user && state.selectedId && !state.welcome.active
+      && state.ui.renderedFeedLocation === state.selectedId && state.feeds.get(state.selectedId)?.loaded) {
+    // The role may arrive after the feed was already painted: refresh the
+    // footer affordances in place, preserving an active reply draft and caret.
+    renderFeedPreserving({ addedIds: [] });
+  }
   if (state.profile.active && state.profile.status === 'ready') {
     // The role may just have arrived after the gallery: refresh the current
     // page so admin affordances appear only now, without a manual reload.
@@ -3300,6 +3927,7 @@ function onUserChipClick() {
 
 function openProfile(handle) {
   if (!state.user) return;
+  closePostDialogsForNavigation();
   const clean = String(handle ?? '').trim().slice(0, 80);
   if (!clean) return;
   if (state.welcome.active) closeWelcomeView();
@@ -3427,6 +4055,7 @@ function membersLabel(n) {
 
 function openMembersDirectory() {
   if (!state.user) return;
+  closePostDialogsForNavigation();
   if (state.profile.active) closeProfileView();
   if (state.welcome.active) closeWelcomeView();
   stopPolling();
@@ -3685,6 +4314,7 @@ function renderWelcome() {
 
 function openWelcome() {
   if (!state.user) return;
+  closePostDialogsForNavigation();
   if (state.profile.active) closeProfileView();
   if (state.directory.active) closeDirectoryView();
   state.pendingPostJump = null;

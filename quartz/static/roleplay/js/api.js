@@ -304,6 +304,44 @@ export class RescueApi {
     return normalizePost(row);
   }
 
+  /**
+   * Author-only edit of an app root/reply. Calls public.edit_post and returns
+   * the normalized post_feed row (the view keeps author fields and edited_at).
+   */
+  async updatePost(id, body) {
+    const data = await this._request('/rest/v1/rpc/edit_post', {
+      method: 'POST',
+      body: { p_post_id: String(id ?? ''), p_body: String(body ?? '') },
+    });
+    const row = Array.isArray(data) ? data[0] : data;
+    const post = normalizePost(row);
+    if (!post) throw new ApiError('unexpected edit_post payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    return post;
+  }
+
+  /**
+   * Delete an app post (own post, or any app post for an active moderator/admin).
+   * public.delete_post returns one JSON object; tolerate a one-element array.
+   * The server is authoritative about promotion of direct children.
+   */
+  async deletePost(id) {
+    const data = await this._request('/rest/v1/rpc/delete_post', {
+      method: 'POST',
+      body: { p_post_id: String(id ?? '') },
+    });
+    const scalar = Array.isArray(data) ? data[0] : data;
+    if (!scalar || typeof scalar !== 'object') {
+      throw new ApiError('unexpected delete_post payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    }
+    const rawDeleted = scalar.deleted_id ?? scalar.deletedId ?? id;
+    const rawPromoted = scalar.promoted_reply_count ?? scalar.promotedReplyCount ?? 0;
+    return {
+      deletedId: String(rawDeleted ?? id ?? ''),
+      promotedReplyCount: Number(rawPromoted) || 0,
+      moderated: Boolean(scalar.moderated),
+    };
+  }
+
   /** Calls public.create_location; returns the normalized locations row or null. */
   async createLocation({ title, region = '', description = '', coverData = null }) {
     const payload = {
