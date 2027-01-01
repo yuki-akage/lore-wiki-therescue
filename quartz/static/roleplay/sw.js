@@ -6,10 +6,10 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-// v15 adds editable profile photos (square WebP avatars in every participant
-// circle, monogram fallback) on top of v14 member moderation and v13 themes.
-// The version bump refreshes every cached asset so offline starts use it too.
-const CACHE = 'the-rescue-shell-v15';
+// v16 fixes atlas return/location links for the Android app shell and refreshes
+// cached atlas scripts. v15 added editable square WebP profile photos in every
+// participant circle; v14 member moderation; v13 themes.
+const CACHE = 'the-rescue-shell-v16';
 
 const SHELL = [
   './index.html',
