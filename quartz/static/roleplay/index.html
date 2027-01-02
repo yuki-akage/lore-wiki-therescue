@@ -500,6 +500,72 @@
   </dialog>
 
   <!-- ===================================================================== -->
+  <!-- Admin: new game zone (migration 0012)                                  -->
+  <!-- ===================================================================== -->
+  <dialog id="zone-admin-dialog" class="dialog dialog--zone-admin" aria-labelledby="zone-admin-title" aria-describedby="zone-admin-intro">
+    <div class="dialog__panel">
+      <div class="dialog__head">
+        <div>
+          <p class="eyebrow">Управление архивом · только для администрации</p>
+          <h2 id="zone-admin-title" class="dialog__title">Новая игровая зона</h2>
+        </div>
+        <button type="button" class="icon-btn dialog__close" id="zone-admin-close" aria-label="Закрыть окно">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <p id="zone-admin-intro" class="dialog__intro">История появится отдельной карточкой среди игровых зон — вне карты и каталога локаций. Новая зона сразу открыта: участники смогут писать в ней посты и ответы. Закрыть или снова открыть её можно на карточке или на странице зоны.</p>
+      <form id="zone-admin-form" class="dialog__form" novalidate>
+        <div id="zone-admin-error" class="form-error" role="alert" hidden></div>
+        <fieldset class="field zone-admin-fieldset">
+          <legend class="field__label">Категория истории</legend>
+          <div class="zone-admin-categories">
+            <label class="zone-admin-category" data-category="flashback" for="zone-admin-cat-flashback">
+              <input type="radio" id="zone-admin-cat-flashback" name="zone-admin-category" value="flashback">
+              <span class="zone-admin-category__face"><span class="zone-admin-category__name">FlashBack</span><small>взгляд назад, к истокам</small></span>
+            </label>
+            <label class="zone-admin-category" data-category="flashforward" for="zone-admin-cat-flashforward">
+              <input type="radio" id="zone-admin-cat-flashforward" name="zone-admin-category" value="flashforward">
+              <span class="zone-admin-category__face"><span class="zone-admin-category__name">FlashForward</span><small>взгляд вперёд, в грядущее</small></span>
+            </label>
+            <label class="zone-admin-category" data-category="episode" for="zone-admin-cat-episode">
+              <input type="radio" id="zone-admin-cat-episode" name="zone-admin-category" value="episode" checked>
+              <span class="zone-admin-category__face"><span class="zone-admin-category__name">Episode</span><small>отдельная история</small></span>
+            </label>
+          </div>
+          <p class="field__error" id="zone-admin-category-error" role="alert" hidden></p>
+        </fieldset>
+        <div class="field">
+          <div class="field__row">
+            <label class="field__label" for="zone-admin-title-input">Название игровой зоны</label>
+            <span class="field__count" id="zone-admin-title-count" aria-hidden="true">0 / 120</span>
+          </div>
+          <input class="input" id="zone-admin-title-input" name="title" type="text" maxlength="120" autocomplete="off" placeholder="Например, «Забытый маяк»" required aria-describedby="zone-admin-title-error zone-admin-title-hint">
+          <p class="field__hint" id="zone-admin-title-hint">Одна строка до 120 символов. Лишние пробелы по краям и между словами уберутся.</p>
+          <p class="field__error" id="zone-admin-title-error" role="alert" hidden></p>
+        </div>
+        <div class="field">
+          <div class="field__row">
+            <label class="field__label" for="zone-admin-description-input">Оригинальное описание</label>
+            <span class="field__count" id="zone-admin-description-count" aria-hidden="true">0 / 5 000</span>
+          </div>
+          <textarea class="input textarea" id="zone-admin-description-input" name="description" rows="6" maxlength="5000" placeholder="С чего начинается история, кто её участники и какие события в ней происходят?" required aria-describedby="zone-admin-description-error zone-admin-description-hint"></textarea>
+          <p class="field__hint" id="zone-admin-description-hint">До 5 000 символов. Переносы строк сохранятся, а текст останется обычным — без HTML-разметки.</p>
+          <p class="field__error" id="zone-admin-description-error" role="alert" hidden></p>
+        </div>
+        <p class="zone-admin-note"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg><span>Зона создаётся открытой и без возможности сменить категорию позже. Закрытая зона остаётся в архиве для чтения.</span></p>
+        <div class="dialog__actions">
+          <button type="button" class="btn btn-ghost" id="zone-admin-cancel">Отмена</button>
+          <button type="submit" class="btn btn-primary" id="zone-admin-submit">
+            <span class="spinner spinner--btn" aria-hidden="true"></span>
+            <svg class="icon icon--idle" aria-hidden="true"><use href="#i-plus"/></svg>
+            <span data-btn-label>Создать игровую зону</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- ===================================================================== -->
   <!-- Own profile dialog                                                    -->
   <!-- ===================================================================== -->
   <dialog id="profile-dialog" class="dialog" aria-labelledby="profile-dialog-title" aria-describedby="profile-dialog-intro">

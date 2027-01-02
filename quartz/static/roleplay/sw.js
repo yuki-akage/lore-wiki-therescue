@@ -6,10 +6,11 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-// v17 adds the separate game-zone archive/directory UI and refreshes the shell.
-// v16 fixed atlas return/location links for the Android app shell; v15 added
-// editable square WebP profile photos; v14 member moderation; v13 themes.
-const CACHE = 'the-rescue-shell-v17';
+// v19 adds admin management of game zones (migration 0012): create FlashBack /
+// FlashForward / Episode stories, close/reopen zones; closed zones are read-only.
+// v18 added writing in game zones (roots, replies, drafts, idempotent retry);
+// v17 the archive/directory UI; v16 atlas links; v15 photos; v14 moderation.
+const CACHE = 'the-rescue-shell-v19';
 
 const SHELL = [
   './index.html',
