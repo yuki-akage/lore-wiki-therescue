@@ -192,6 +192,273 @@ export function normalizePosts(rows) {
   return out;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Game zones (migration 0011): legends and meetings outside the map          */
+/* -------------------------------------------------------------------------- */
+
+export const ZONE_CATEGORIES = Object.freeze(['flashback', 'flashforward', 'episode']);
+export const ZONE_ARCHIVE_STATES = Object.freeze(['open', 'closed', 'frozen', 'completed']);
+export const ZONE_CATEGORY_LABELS = Object.freeze({
+  flashback: 'FlashBack',
+  flashforward: 'FlashForward',
+  episode: 'Episode',
+});
+export const ZONE_ARCHIVE_STATE_LABELS = Object.freeze({
+  closed: 'Закрыт',
+  frozen: 'Заморожен',
+  completed: 'Завершён',
+});
+
+/** Whitelist category tokens. Unknown/missing values fall into the neutral Episode bucket. */
+export function normalizeZoneCategory(value) {
+  const raw = asText(value).trim().toLowerCase();
+  return ZONE_CATEGORIES.includes(raw) ? raw : 'episode';
+}
+
+/** Whitelist archive states. Unknown/missing values never paint a misleading status badge. */
+export function normalizeZoneArchiveState(value) {
+  const raw = asText(value).trim().toLowerCase();
+  return ZONE_ARCHIVE_STATES.includes(raw) ? raw : 'open';
+}
+
+export function zoneCategoryLabel(category) {
+  return ZONE_CATEGORY_LABELS[normalizeZoneCategory(category)];
+}
+
+/** Human badge only for non-open states; open and unknown render nothing. */
+export function zoneArchiveStateLabel(state) {
+  const raw = asText(state).trim().toLowerCase();
+  return ZONE_ARCHIVE_STATE_LABELS[raw] || '';
+}
+
+function safeHttpsUrl(value) {
+  const raw = asText(value).trim();
+  if (!raw || raw.length > 2048) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+function nonNegativeInt(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), 9007199254740991) : 0;
+}
+
+/**
+ * Sanitize the compact VK attachment projection stored on zone posts:
+ * photo {id,url,width,height}, audio {title,artist,duration,url},
+ * doc {title,ext,size,url}. Only passive, strict-https entries survive;
+ * unknown types and anything script-ish are dropped. Always returns a new array.
+ */
+export function normalizeZoneAttachments(value) {
+  let raw = value;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { raw = []; }
+  }
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const type = asText(item.type).trim().toLowerCase();
+    const url = safeHttpsUrl(item.url);
+    if (!url) continue;
+    if (type === 'photo') {
+      out.push({
+        type: 'photo',
+        id: nonNegativeInt(item.id),
+        url,
+        width: nonNegativeInt(item.width),
+        height: nonNegativeInt(item.height),
+      });
+    } else if (type === 'audio') {
+      out.push({
+        type: 'audio',
+        title: singleLine(item.title) || 'Аудиозапись',
+        artist: singleLine(item.artist),
+        duration: nonNegativeInt(item.duration),
+        url,
+      });
+    } else if (type === 'doc') {
+      const ext = asText(item.ext).trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+      out.push({
+        type: 'doc',
+        title: singleLine(item.title) || 'Документ',
+        ext,
+        size: nonNegativeInt(item.size),
+        url,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalize a game_zone_directory row. Plain text is kept verbatim (line
+ * breaks included) and only ever rendered through text nodes. No location
+ * fields are produced here: zones stay outside state.locations and the atlas.
+ */
+export function normalizeGameZone(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const id = asText(row.id).trim();
+  if (!id) return null;
+  const legacyRaw = row.legacy_topic_id ?? row.legacyTopicId ?? null;
+  const legacyTopicId = legacyRaw === null || legacyRaw === undefined || legacyRaw === '' ? null : legacyRaw;
+  const comments = readCount(row, ['comments_count', 'commentsCount', 'reply_count', 'replies_count']);
+  return {
+    id,
+    legacyTopicId,
+    category: normalizeZoneCategory(row.category ?? row.kind ?? row.zone_kind),
+    title: singleLine(row.title ?? row.topic_title ?? '') || 'Без названия',
+    archiveState: normalizeZoneArchiveState(row.archive_state ?? row.archiveState ?? row.state),
+    description: normalizeBody(row.description ?? '').trim(),
+    originalText: normalizeBody(row.original_text ?? row.originalText ?? '').trim(),
+    originalAuthorLabel: singleLine(row.original_author_label ?? row.originalAuthorLabel ?? ''),
+    attachments: normalizeZoneAttachments(row.attachments),
+    sourceCreatedAt: row.source_created_at ?? row.sourceCreatedAt ?? null,
+    sourceUpdatedAt: row.source_updated_at ?? row.sourceUpdatedAt ?? null,
+    commentsCount: comments ?? 0,
+  };
+}
+
+export function normalizeGameZones(rows) {
+  const out = [];
+  const seen = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const zone = normalizeGameZone(row);
+    if (!zone || seen.has(zone.id)) continue;
+    seen.add(zone.id);
+    out.push(zone);
+  }
+  return out;
+}
+
+/** Local category filtering; never mutates the array, navigation or other state. */
+export function filterGameZones(items, filter) {
+  const list = Array.isArray(items) ? items : [];
+  const category = asText(filter).trim().toLowerCase();
+  if (!ZONE_CATEGORIES.includes(category)) return [...list];
+  return list.filter((zone) => zone && zone.category === category);
+}
+
+export function zoneCategoryCounts(items) {
+  const list = Array.isArray(items) ? items : [];
+  const counts = { all: list.length, flashback: 0, flashforward: 0, episode: 0 };
+  for (const zone of list) {
+    if (!zone) continue;
+    const category = normalizeZoneCategory(zone.category);
+    counts[category] += 1;
+  }
+  return counts;
+}
+
+/**
+ * Normalize a game_zone_feed row for the archive renderer. Output keeps both
+ * the zone vocabulary (zoneId/authorName/authorAvatarUrl/replyToPostId) and
+ * aliases understood by the classic post renderer (locationId/authorDisplay/
+ * avatarUrl/replyToId). Imported VK authors are plain labels, never accounts.
+ */
+export function normalizeGameZonePost(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const id = asText(row.id).trim();
+  if (!id) return null;
+  const zoneId = asText(row.zone_id ?? row.zoneId ?? row.location_id ?? row.locationId ?? '').trim();
+  const authorRaw = row.author_id ?? row.authorId ?? null;
+  const authorId = authorRaw === null || authorRaw === undefined || authorRaw === '' ? null : asText(authorRaw);
+  const legacyCommentRaw = row.legacy_comment_id ?? row.legacyCommentId ?? null;
+  const legacyCommentId = legacyCommentRaw === null || legacyCommentRaw === undefined || legacyCommentRaw === '' ? null : legacyCommentRaw;
+  const legacyAuthorRaw = row.legacy_author_id ?? row.legacyAuthorId ?? null;
+  const legacyAuthorId = legacyAuthorRaw === null || legacyAuthorRaw === undefined || legacyAuthorRaw === '' ? null : legacyAuthorRaw;
+  const rawSource = singleLine(row.source ?? '').toLowerCase();
+  const source = rawSource === 'app' ? 'app' : (rawSource === 'vk_import' || rawSource === 'vk' ? 'vk_import' : (legacyCommentId !== null || authorId === null ? 'vk_import' : 'app'));
+  const archive = source === 'vk_import';
+  const replyRaw = row.reply_to_post_id ?? row.replyToPostId ?? row.reply_to_id ?? row.replyToId ?? null;
+  const replyToPostId = replyRaw === null || replyRaw === undefined || replyRaw === '' ? null : asText(replyRaw);
+  const authorLabel = singleLine(row.author_label ?? row.authorLabel ?? '');
+  const authorName = singleLine(row.author_name ?? row.authorName ?? row.author_display ?? row.authorDisplay ?? '') || authorLabel || 'Участник';
+  const avatarUrl = trustedAvatarData(row.author_avatar_url ?? row.authorAvatarUrl ?? row.avatar_url ?? row.avatarUrl ?? null);
+  const usernameRaw = singleLine(row.author_username ?? row.authorUsername ?? row.username ?? '');
+  return {
+    id,
+    zoneId,
+    locationId: zoneId,
+    authorId,
+    authorName,
+    authorUsername: usernameRaw || null,
+    authorRole: normalizeRole(row.author_role ?? row.authorRole ?? row.role ?? 'member'),
+    authorLabel,
+    authorDisplay: authorName,
+    authorAvatarUrl: avatarUrl,
+    avatarUrl,
+    body: normalizeBody(row.body ?? row.content ?? ''),
+    replyToPostId,
+    replyToId: replyToPostId,
+    replyTargetIds: replyToPostId ? [replyToPostId] : [],
+    attachments: normalizeZoneAttachments(row.attachments),
+    createdAt: row.created_at ?? row.createdAt ?? null,
+    editedAt: row.edited_at ?? row.editedAt ?? null,
+    source,
+    archive,
+    legacyCommentId,
+    legacyAuthorId,
+    clientGuid: row.client_guid ?? row.clientGuid ?? null,
+  };
+}
+
+export function normalizeGameZonePosts(rows) {
+  const out = [];
+  const seen = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const post = normalizeGameZonePost(row);
+    if (!post || seen.has(post.id)) continue;
+    seen.add(post.id);
+    out.push(post);
+  }
+  return out;
+}
+
+function stripVkMentions(value) {
+  return asText(value)
+    .replace(/\[(?:id|club|public|event|market|photo|video|audio|doc)[^\]]*?\|([^\]]+)\]/gi, '$1')
+    .replace(/\[(?:https?:\/\/|https?:\/\/m\.vk\.com\/)[^\]]*?\|([^\]]+)\]/gi, '$1')
+    .replace(/\[(?:id|club|public|event)[0-9]+\|([^\]]+)\]/gi, '$1');
+}
+
+/**
+ * Meaningful card excerpt: drop the service markers (participants / time /
+ * place / rules) and keep the first narrative paragraph after them. Full
+ * line breaks and text are never modified in the stored description itself.
+ */
+export function zoneExcerpt(description, maxLength = 200) {
+  const max = Number.isFinite(Number(maxLength)) && Number(maxLength) > 20 ? Math.floor(Number(maxLength)) : 200;
+  const text = stripVkMentions(normalizeBody(description ?? ''));
+  const narrative = [];
+  for (const line of text.split('\n')) {
+    const marker = line.match(/^\s*[►▸▹▶]+\s*(.*)$/);
+    if (marker) {
+      const rest = marker[1];
+      const inline = rest.match(/^([^:]{1,100}):\s*(\S.*)$/);
+      if (inline && /(описан|сюжет|завяз|истори|легенд)/i.test(inline[1])) narrative.push(inline[2]);
+      continue;
+    }
+    // Rule enumerations from the old VK header are never narrative copy.
+    if (/^\s*[➀-➉❶-❿]/.test(line)) continue;
+    narrative.push(line);
+  }
+  let clean = narrative.join(' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  if (chars.length <= max) return clean;
+  let cut = chars.slice(0, max).join('');
+  const lastSpace = cut.lastIndexOf(' ');
+  if (lastSpace > Math.floor(max * 0.55)) cut = cut.slice(0, lastSpace);
+  cut = cut.replace(/[\s,.;:—–-]+$/u, '');
+  return `${cut}…`;
+}
+
 export function normalizeLocations(rows) {
   const out = [];
   const seen = new Set();
@@ -343,6 +610,15 @@ export function parseHashRoute(hash) {
   if (/^\/?locations\/?$/.test(raw)) return { view: 'locations' };
   // Public member directory (#/members or #/members/).
   if (/^\/?members\/?$/.test(raw)) return { view: 'members' };
+  // Game zones live outside the map: directory (#/zones) and a story (#/zone/<uuid|legacy numeric>).
+  if (/^\/?zones\/?$/.test(raw)) return { view: 'zones' };
+  const zoneMatch = raw.match(/^\/?zone\/([^/?#]+)\/?$/);
+  if (zoneMatch) {
+    let zoneId = zoneMatch[1];
+    try { zoneId = decodeURIComponent(zoneId); } catch { /* keep raw */ }
+    const legacyTopicId = /^\d+$/.test(zoneId) ? zoneId : null;
+    return { view: 'zone', zoneId, legacyTopicId };
+  }
   const profileMatch = raw.match(/^\/?profile\/([^/?#]+)\/?$/);
   if (profileMatch) {
     let handle = profileMatch[1];
@@ -354,6 +630,26 @@ export function parseHashRoute(hash) {
 
 export function buildLocationHash(locationId) {
   return `#/location/${encodeURIComponent(String(locationId))}`;
+}
+
+export function buildZoneHash(zoneId) {
+  return `#/zone/${encodeURIComponent(String(zoneId))}`;
+}
+
+/**
+ * Resolve #/zone/<uuid> or #/zone/<legacy numeric> against the separate game
+ * zone directory. Never consults state.locations or any map/location id.
+ */
+export function resolveZoneTarget(route, zones) {
+  if (!route || route.view !== 'zone') return null;
+  const items = Array.isArray(zones) ? zones : [];
+  const ref = asText(route.zoneId).trim();
+  if (!ref) return null;
+  const direct = items.find((zone) => zone && String(zone.id).toLowerCase() === ref.toLowerCase());
+  if (direct) return direct;
+  const legacy = route.legacyTopicId ?? (/^\d+$/.test(ref) ? ref : null);
+  if (!legacy) return null;
+  return items.find((zone) => zone && zone.legacyTopicId !== null && zone.legacyTopicId !== undefined && String(zone.legacyTopicId) === String(legacy)) || null;
 }
 
 /**

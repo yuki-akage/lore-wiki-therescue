@@ -6,9 +6,13 @@
  * refresh once on HTTP 401. Nothing here logs headers, bodies or tokens.
  */
 import { ApiError, AuthError } from './errors.js';
-import { normalizeLocations, normalizePost, normalizePosts, normalizeRole, trustedAvatarData } from './model.js';
+import {
+  normalizeLocations, normalizePost, normalizePosts, normalizeRole, trustedAvatarData,
+  normalizeGameZones, normalizeGameZonePosts, normalizeGameZonePost,
+} from './model.js';
 
 const MAX_ROWS = 1000;
+const MAX_ZONE_FEED_ROWS = 2000;
 const COVER_DATA_PREFIX = 'data:image/webp;base64,';
 const MAX_COVER_DATA_LENGTH = 500000;
 const NOTIFICATION_COLUMNS = 'id,recipient_id,actor_id,kind,read_at,created_at,post_id,target_post_id,actor_name,actor_username,location_id,location_title,location_region,reply_body,reply_created_at,target_body,actor_avatar_url';
@@ -269,6 +273,49 @@ export class RescueApi {
       if (locationId && imageData) covers.push({ locationId, imageData });
     }
     return covers;
+  }
+
+  /**
+   * Game zones (migration 0011) are a separate read-only archive, never rows
+   * of public.locations. The directory projection is ordered newest-first and
+   * normalized into the dedicated zone model for active authenticated members.
+   */
+  async listGameZones() {
+    const data = await this._request('/rest/v1/game_zone_directory?select=*&order=source_created_at.desc,id.asc&limit=200');
+    if (!Array.isArray(data)) throw new ApiError('unexpected game zones payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    return normalizeGameZones(data);
+  }
+
+  /**
+   * One zone's complete feed in ascending chronological order. The root topic
+   * is not part of this projection: it lives in game_zone_directory.description.
+   * Every returned row (archived VK comments and any new app posts) is kept.
+   */
+  async listGameZonePosts(zoneId) {
+    const id = encodeURIComponent(String(zoneId ?? '').trim());
+    if (!id) throw new ApiError('invalid game zone id', { status: 0, code: 'invalid_argument', kind: 'api' });
+    const query = `select=*&zone_id=eq.${id}&order=created_at.asc,id.asc&limit=${MAX_ZONE_FEED_ROWS}`;
+    const data = await this._request(`/rest/v1/game_zone_feed?${query}`);
+    if (!Array.isArray(data)) throw new ApiError('unexpected game zone feed payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    return normalizeGameZonePosts(data);
+  }
+
+  /**
+   * Optional live posting inside a zone. RLS/RPC remains the authority: only
+   * active members succeed and p_client_guid makes retries idempotent.
+   */
+  async publishGameZonePost({ zoneId, body, replyToPostId = null, clientGuid = null } = {}) {
+    const payload = {
+      p_zone_id: zoneId,
+      p_body: body,
+      p_reply_to_post_id: replyToPostId ?? null,
+      p_client_guid: clientGuid ?? null,
+    };
+    const data = await this._request('/rest/v1/rpc/publish_game_zone_post', { method: 'POST', body: payload });
+    const row = Array.isArray(data) ? data[0] : data;
+    const post = normalizeGameZonePost(row);
+    if (!post) throw new ApiError('unexpected publish_game_zone_post payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    return post;
   }
 
   /** Safe public member card by nickname or UUID (authenticated members only via RLS). */
