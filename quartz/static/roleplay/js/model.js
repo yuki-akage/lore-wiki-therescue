@@ -8,6 +8,8 @@ import { asText, singleLine, normalizeBody, isUuid } from './utils.js';
 export const STORAGE_KEYS = Object.freeze({
   session: 'therescue.web.session.v1',
   draftPrefix: 'therescue.web.draft.v1.',
+  zoneDraftPrefix: 'therescue.web.zoneDraft.v1.',
+  zoneReplyDraftPrefix: 'therescue.web.zoneReplyDraft.v1.',
 });
 
 /**
@@ -192,6 +194,279 @@ export function normalizePosts(rows) {
   return out;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Game zones (migration 0011): legends and meetings outside the map          */
+/* -------------------------------------------------------------------------- */
+
+export const ZONE_CATEGORIES = Object.freeze(['flashback', 'flashforward', 'episode']);
+export const ZONE_ARCHIVE_STATES = Object.freeze(['open', 'closed', 'frozen', 'completed']);
+export const ZONE_CATEGORY_LABELS = Object.freeze({
+  flashback: 'FlashBack',
+  flashforward: 'FlashForward',
+  episode: 'Episode',
+});
+export const ZONE_ARCHIVE_STATE_LABELS = Object.freeze({
+  closed: 'Закрыт',
+  frozen: 'Заморожен',
+  completed: 'Завершён',
+});
+
+/** Whitelist category tokens. Unknown/missing values fall into the neutral Episode bucket. */
+export function normalizeZoneCategory(value) {
+  const raw = asText(value).trim().toLowerCase();
+  return ZONE_CATEGORIES.includes(raw) ? raw : 'episode';
+}
+
+/** Whitelist archive states. Unknown/missing values never paint a misleading status badge. */
+export function normalizeZoneArchiveState(value) {
+  const raw = asText(value).trim().toLowerCase();
+  return ZONE_ARCHIVE_STATES.includes(raw) ? raw : 'open';
+}
+
+export function zoneCategoryLabel(category) {
+  return ZONE_CATEGORY_LABELS[normalizeZoneCategory(category)];
+}
+
+/** Human badge only for non-open states; open and unknown render nothing. */
+export function zoneArchiveStateLabel(state) {
+  const raw = asText(state).trim().toLowerCase();
+  return ZONE_ARCHIVE_STATE_LABELS[raw] || '';
+}
+
+function safeHttpsUrl(value) {
+  const raw = asText(value).trim();
+  if (!raw || raw.length > 2048) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+function nonNegativeInt(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), 9007199254740991) : 0;
+}
+
+/**
+ * Sanitize the compact VK attachment projection stored on zone posts:
+ * photo {id,url,width,height}, audio {title,artist,duration,url},
+ * doc {title,ext,size,url}. Only passive, strict-https entries survive;
+ * unknown types and anything script-ish are dropped. Always returns a new array.
+ */
+export function normalizeZoneAttachments(value) {
+  let raw = value;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { raw = []; }
+  }
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const type = asText(item.type).trim().toLowerCase();
+    const url = safeHttpsUrl(item.url);
+    if (!url) continue;
+    if (type === 'photo') {
+      out.push({
+        type: 'photo',
+        id: nonNegativeInt(item.id),
+        url,
+        width: nonNegativeInt(item.width),
+        height: nonNegativeInt(item.height),
+      });
+    } else if (type === 'audio') {
+      out.push({
+        type: 'audio',
+        title: singleLine(item.title) || 'Аудиозапись',
+        artist: singleLine(item.artist),
+        duration: nonNegativeInt(item.duration),
+        url,
+      });
+    } else if (type === 'doc') {
+      const ext = asText(item.ext).trim().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+      out.push({
+        type: 'doc',
+        title: singleLine(item.title) || 'Документ',
+        ext,
+        size: nonNegativeInt(item.size),
+        url,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalize a game_zone_directory row. Plain text is kept verbatim (line
+ * breaks included) and only ever rendered through text nodes. No location
+ * fields are produced here: zones stay outside state.locations and the atlas.
+ */
+export function normalizeGameZone(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const id = asText(row.id).trim();
+  if (!id) return null;
+  const legacyRaw = row.legacy_topic_id ?? row.legacyTopicId ?? null;
+  const legacyTopicId = legacyRaw === null || legacyRaw === undefined || legacyRaw === '' ? null : legacyRaw;
+  const comments = readCount(row, ['comments_count', 'commentsCount', 'reply_count', 'replies_count']);
+  return {
+    id,
+    legacyTopicId,
+    category: normalizeZoneCategory(row.category ?? row.kind ?? row.zone_kind),
+    title: singleLine(row.title ?? row.topic_title ?? '') || 'Без названия',
+    archiveState: normalizeZoneArchiveState(row.archive_state ?? row.archiveState ?? row.state),
+    description: normalizeBody(row.description ?? '').trim(),
+    originalText: normalizeBody(row.original_text ?? row.originalText ?? '').trim(),
+    originalAuthorLabel: singleLine(row.original_author_label ?? row.originalAuthorLabel ?? ''),
+    attachments: normalizeZoneAttachments(row.attachments),
+    sourceCreatedAt: row.source_created_at ?? row.sourceCreatedAt ?? null,
+    sourceUpdatedAt: row.source_updated_at ?? row.sourceUpdatedAt ?? null,
+    commentsCount: comments ?? 0,
+    // Migration 0012 (appended columns). VK archive rows keep NULL here.
+    source: asText(row.source).trim().toLowerCase() === 'app' ? 'app' : 'vk',
+    createdBy: asText(row.created_by ?? row.createdBy ?? '').trim() || null,
+    stateChangedAt: row.state_changed_at ?? row.stateChangedAt ?? null,
+    stateChangedBy: asText(row.state_changed_by ?? row.stateChangedBy ?? '').trim() || null,
+    clientGuid: isUuid(row.client_guid ?? row.clientGuid) ? asText(row.client_guid ?? row.clientGuid).trim() : null,
+  };
+}
+
+export function normalizeGameZones(rows) {
+  const out = [];
+  const seen = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const zone = normalizeGameZone(row);
+    if (!zone || seen.has(zone.id)) continue;
+    seen.add(zone.id);
+    out.push(zone);
+  }
+  return out;
+}
+
+/** Local category filtering; never mutates the array, navigation or other state. */
+export function filterGameZones(items, filter) {
+  const list = Array.isArray(items) ? items : [];
+  const category = asText(filter).trim().toLowerCase();
+  if (!ZONE_CATEGORIES.includes(category)) return [...list];
+  return list.filter((zone) => zone && zone.category === category);
+}
+
+export function zoneCategoryCounts(items) {
+  const list = Array.isArray(items) ? items : [];
+  const counts = { all: list.length, flashback: 0, flashforward: 0, episode: 0 };
+  for (const zone of list) {
+    if (!zone) continue;
+    const category = normalizeZoneCategory(zone.category);
+    counts[category] += 1;
+  }
+  return counts;
+}
+
+/**
+ * Normalize a game_zone_feed row for the archive renderer. Output keeps both
+ * the zone vocabulary (zoneId/authorName/authorAvatarUrl/replyToPostId) and
+ * aliases understood by the classic post renderer (locationId/authorDisplay/
+ * avatarUrl/replyToId). Imported VK authors are plain labels, never accounts.
+ */
+export function normalizeGameZonePost(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  const id = asText(row.id).trim();
+  if (!id) return null;
+  const zoneId = asText(row.zone_id ?? row.zoneId ?? row.location_id ?? row.locationId ?? '').trim();
+  const authorRaw = row.author_id ?? row.authorId ?? null;
+  const authorId = authorRaw === null || authorRaw === undefined || authorRaw === '' ? null : asText(authorRaw);
+  const legacyCommentRaw = row.legacy_comment_id ?? row.legacyCommentId ?? null;
+  const legacyCommentId = legacyCommentRaw === null || legacyCommentRaw === undefined || legacyCommentRaw === '' ? null : legacyCommentRaw;
+  const legacyAuthorRaw = row.legacy_author_id ?? row.legacyAuthorId ?? null;
+  const legacyAuthorId = legacyAuthorRaw === null || legacyAuthorRaw === undefined || legacyAuthorRaw === '' ? null : legacyAuthorRaw;
+  const rawSource = singleLine(row.source ?? '').toLowerCase();
+  const source = rawSource === 'app' ? 'app' : (rawSource === 'vk_import' || rawSource === 'vk' ? 'vk_import' : (legacyCommentId !== null || authorId === null ? 'vk_import' : 'app'));
+  const archive = source === 'vk_import';
+  const replyRaw = row.reply_to_post_id ?? row.replyToPostId ?? row.reply_to_id ?? row.replyToId ?? null;
+  const replyToPostId = replyRaw === null || replyRaw === undefined || replyRaw === '' ? null : asText(replyRaw);
+  const authorLabel = singleLine(row.author_label ?? row.authorLabel ?? '');
+  const authorName = singleLine(row.author_name ?? row.authorName ?? row.author_display ?? row.authorDisplay ?? '') || authorLabel || 'Участник';
+  const avatarUrl = trustedAvatarData(row.author_avatar_url ?? row.authorAvatarUrl ?? row.avatar_url ?? row.avatarUrl ?? null);
+  const usernameRaw = singleLine(row.author_username ?? row.authorUsername ?? row.username ?? '');
+  return {
+    id,
+    zoneId,
+    locationId: zoneId,
+    authorId,
+    authorName,
+    authorUsername: usernameRaw || null,
+    authorRole: normalizeRole(row.author_role ?? row.authorRole ?? row.role ?? 'member'),
+    authorLabel,
+    authorDisplay: authorName,
+    authorAvatarUrl: avatarUrl,
+    avatarUrl,
+    body: normalizeBody(row.body ?? row.content ?? ''),
+    replyToPostId,
+    replyToId: replyToPostId,
+    replyTargetIds: replyToPostId ? [replyToPostId] : [],
+    attachments: normalizeZoneAttachments(row.attachments),
+    createdAt: row.created_at ?? row.createdAt ?? null,
+    editedAt: row.edited_at ?? row.editedAt ?? null,
+    source,
+    archive,
+    legacyCommentId,
+    legacyAuthorId,
+    clientGuid: row.client_guid ?? row.clientGuid ?? null,
+  };
+}
+
+export function normalizeGameZonePosts(rows) {
+  const out = [];
+  const seen = new Set();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const post = normalizeGameZonePost(row);
+    if (!post || seen.has(post.id)) continue;
+    seen.add(post.id);
+    out.push(post);
+  }
+  return out;
+}
+
+function stripVkMentions(value) {
+  return asText(value)
+    .replace(/\[(?:id|club|public|event|market|photo|video|audio|doc)[^\]]*?\|([^\]]+)\]/gi, '$1')
+    .replace(/\[(?:https?:\/\/|https?:\/\/m\.vk\.com\/)[^\]]*?\|([^\]]+)\]/gi, '$1')
+    .replace(/\[(?:id|club|public|event)[0-9]+\|([^\]]+)\]/gi, '$1');
+}
+
+/**
+ * Meaningful card excerpt: drop the service markers (participants / time /
+ * place / rules) and keep the first narrative paragraph after them. Full
+ * line breaks and text are never modified in the stored description itself.
+ */
+export function zoneExcerpt(description, maxLength = 200) {
+  const max = Number.isFinite(Number(maxLength)) && Number(maxLength) > 20 ? Math.floor(Number(maxLength)) : 200;
+  const text = stripVkMentions(normalizeBody(description ?? ''));
+  const narrative = [];
+  for (const line of text.split('\n')) {
+    const marker = line.match(/^\s*[►▸▹▶]+\s*(.*)$/);
+    if (marker) {
+      const rest = marker[1];
+      const inline = rest.match(/^([^:]{1,100}):\s*(\S.*)$/);
+      if (inline && /(описан|сюжет|завяз|истори|легенд)/i.test(inline[1])) narrative.push(inline[2]);
+      continue;
+    }
+    // Rule enumerations from the old VK header are never narrative copy.
+    if (/^\s*[➀-➉❶-❿]/.test(line)) continue;
+    narrative.push(line);
+  }
+  let clean = narrative.join(' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  if (chars.length <= max) return clean;
+  let cut = chars.slice(0, max).join('');
+  const lastSpace = cut.lastIndexOf(' ');
+  if (lastSpace > Math.floor(max * 0.55)) cut = cut.slice(0, lastSpace);
+  cut = cut.replace(/[\s,.;:—–-]+$/u, '');
+  return `${cut}…`;
+}
+
 export function normalizeLocations(rows) {
   const out = [];
   const seen = new Set();
@@ -211,6 +486,97 @@ export function createdAsc(a, b) {
   const vb = Number.isNaN(tb) ? 0 : tb;
   if (va !== vb) return va - vb;
   return asText(a?.id).localeCompare(asText(b?.id));
+}
+
+/**
+ * Merge one RPC-returned game-zone post into the locally rendered timeline.
+ * The reply is placed in the same ascending chronological order as the feed;
+ * an idempotent retry that returns an already present row never duplicates it.
+ * The input array is never mutated; `added` tells the caller whether the
+ * zone's comments counter should grow by one.
+ */
+export function mergeZonePost(posts, incoming) {
+  const list = Array.isArray(posts) ? posts : [];
+  if (!incoming || typeof incoming !== 'object' || !asText(incoming.id)) return { posts: [...list], added: false };
+  const next = [...list];
+  const index = next.findIndex((post) => post && post.id === incoming.id);
+  if (index >= 0) next[index] = incoming;
+  else next.push(incoming);
+  next.sort(createdAsc);
+  return { posts: next, added: index < 0 };
+}
+
+/**
+ * Validate a new game-zone root/reply before the RPC. The trimmed text is the
+ * payload (1..20000 characters, matching publish_game_zone_post); the stored
+ * draft keeps the user's original line breaks/whitespace until success.
+ */
+export function validateZonePostBody(value, maxLength = 20000) {
+  const text = asText(value);
+  const body = text.trim();
+  const max = Number.isFinite(Number(maxLength)) && Number(maxLength) > 0 ? Math.floor(Number(maxLength)) : 20000;
+  if (!body) return { ok: false, body: '', error: 'Введите текст поста — пустое сообщение отправить нельзя.' };
+  if (body.length > max) return { ok: false, body: '', error: `Текст слишком длинный: максимум ${formatPostLimit(max)} символов.` };
+  return { ok: true, body, error: null };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Admin management of game zones (migration 0012)                            */
+/* -------------------------------------------------------------------------- */
+
+const ASCII_TRIM_RE = /^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g;
+const ASCII_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * Normalize/validate a new zone title like create_game_zone: trim ASCII
+ * whitespace at the edges, reject any remaining C0/C1 control character
+ * (including internal tabs/newlines), collapse runs of ordinary spaces, count
+ * Unicode code points (1..120). The RPC remains the authority.
+ */
+export function validateZoneAdminTitle(value, maxLength = 120) {
+  const max = Number.isFinite(Number(maxLength)) && Number(maxLength) > 0 ? Math.floor(Number(maxLength)) : 120;
+  const trimmed = asText(value).replace(ASCII_TRIM_RE, '');
+  if (!trimmed) return { ok: false, value: '', error: 'Укажите название игровой зоны.' };
+  if (ASCII_CONTROL_RE.test(trimmed)) return { ok: false, value: '', error: 'В названии не должно быть управляющих символов, табуляции и переносов строк.' };
+  const title = trimmed.replace(/ {2,}/g, ' ');
+  if (Array.from(title).length > max) return { ok: false, value: '', error: `Название игровой зоны должно быть не длиннее ${max} символов.` };
+  return { ok: true, value: title, error: null };
+}
+
+/** Normalize/validate the multiline plain-text description: trimmed 1..5000, inner line breaks kept. */
+export function validateZoneAdminDescription(value, maxLength = 5000) {
+  const max = Number.isFinite(Number(maxLength)) && Number(maxLength) > 0 ? Math.floor(Number(maxLength)) : 5000;
+  const trimmed = asText(value).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  if (!trimmed) return { ok: false, value: '', error: 'Напишите описание игровой зоны — оно станет оригинальным описанием истории.' };
+  if (Array.from(trimmed).length > max) return { ok: false, value: '', error: `Описание игровой зоны должно быть не длиннее ${formatPostLimit(max)} символов.` };
+  return { ok: true, value: trimmed, error: null };
+}
+
+/** Only the three existing zone categories can be created; no arbitrary kind. */
+export function validateZoneAdminCategory(value) {
+  const category = asText(value).trim().toLowerCase();
+  if (!ZONE_CATEGORIES.includes(category)) return { ok: false, value: '', error: 'Выберите одну из категорий: FlashBack, FlashForward или Episode.' };
+  return { ok: true, value: category, error: null };
+}
+
+/** Insert/replace a zone returned by admin RPC, preserving the newest-first directory order. */
+export function mergeGameZone(items, incoming) {
+  const list = Array.isArray(items) ? items : [];
+  if (!incoming || typeof incoming !== 'object' || !asText(incoming.id)) return [...list];
+  const exists = list.some((item) => item && item.id === incoming.id);
+  const next = exists ? list.map((item) => (item && item.id === incoming.id ? incoming : item)) : [incoming, ...list];
+  return next.slice().sort((a, b) => {
+    const ta = Date.parse(a?.sourceCreatedAt || '');
+    const tb = Date.parse(b?.sourceCreatedAt || '');
+    const va = Number.isNaN(ta) ? 0 : ta;
+    const vb = Number.isNaN(tb) ? 0 : tb;
+    if (va !== vb) return vb - va;
+    return asText(a?.id).localeCompare(asText(b?.id));
+  });
+}
+
+function formatPostLimit(max) {
+  return String(max).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
 }
 
 function fingerprint(post) {
@@ -343,6 +709,15 @@ export function parseHashRoute(hash) {
   if (/^\/?locations\/?$/.test(raw)) return { view: 'locations' };
   // Public member directory (#/members or #/members/).
   if (/^\/?members\/?$/.test(raw)) return { view: 'members' };
+  // Game zones live outside the map: directory (#/zones) and a story (#/zone/<uuid|legacy numeric>).
+  if (/^\/?zones\/?$/.test(raw)) return { view: 'zones' };
+  const zoneMatch = raw.match(/^\/?zone\/([^/?#]+)\/?$/);
+  if (zoneMatch) {
+    let zoneId = zoneMatch[1];
+    try { zoneId = decodeURIComponent(zoneId); } catch { /* keep raw */ }
+    const legacyTopicId = /^\d+$/.test(zoneId) ? zoneId : null;
+    return { view: 'zone', zoneId, legacyTopicId };
+  }
   const profileMatch = raw.match(/^\/?profile\/([^/?#]+)\/?$/);
   if (profileMatch) {
     let handle = profileMatch[1];
@@ -354,6 +729,26 @@ export function parseHashRoute(hash) {
 
 export function buildLocationHash(locationId) {
   return `#/location/${encodeURIComponent(String(locationId))}`;
+}
+
+export function buildZoneHash(zoneId) {
+  return `#/zone/${encodeURIComponent(String(zoneId))}`;
+}
+
+/**
+ * Resolve #/zone/<uuid> or #/zone/<legacy numeric> against the separate game
+ * zone directory. Never consults state.locations or any map/location id.
+ */
+export function resolveZoneTarget(route, zones) {
+  if (!route || route.view !== 'zone') return null;
+  const items = Array.isArray(zones) ? zones : [];
+  const ref = asText(route.zoneId).trim();
+  if (!ref) return null;
+  const direct = items.find((zone) => zone && String(zone.id).toLowerCase() === ref.toLowerCase());
+  if (direct) return direct;
+  const legacy = route.legacyTopicId ?? (/^\d+$/.test(ref) ? ref : null);
+  if (!legacy) return null;
+  return items.find((zone) => zone && zone.legacyTopicId !== null && zone.legacyTopicId !== undefined && String(zone.legacyTopicId) === String(legacy)) || null;
 }
 
 /**
@@ -390,6 +785,18 @@ export function createDraftStore(storage, prefix = STORAGE_KEYS.draftPrefix) {
         return null;
       }
     },
+    /** Same validation as load(), plus the timestamp used to pick the newest reply draft. */
+    loadEntry(locationId) {
+      try {
+        const raw = get().getItem(keyFor(locationId));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed.text !== 'string') return null;
+        return { text: parsed.text, guid: isUuid(parsed.guid) ? parsed.guid : null, savedAt: Number.isFinite(Number(parsed.savedAt)) ? Number(parsed.savedAt) : 0 };
+      } catch {
+        return null;
+      }
+    },
     save(locationId, { text, guid }) {
       try {
         const store = get();
@@ -420,6 +827,77 @@ export function createDraftStore(storage, prefix = STORAGE_KEYS.draftPrefix) {
         const store = get();
         for (const key of this.keys()) store.removeItem(key);
       } catch { /* ignore */ }
+    },
+  };
+}
+
+/**
+ * Game-zone drafts live under their own localStorage prefixes, completely
+ * separate from the location draft store. Root drafts are keyed by zone UUID;
+ * reply drafts are keyed by zone UUID + parent post UUID, so switching between
+ * a root and one or more replies never overwrites another draft. Orphan reply
+ * drafts whose parent is no longer present in the loaded feed are removed on
+ * hydration. Values are plain {text,guid}; no tokens or author data are stored.
+ */
+export function createZoneDraftStore(storage) {
+  const root = createDraftStore(storage, STORAGE_KEYS.zoneDraftPrefix);
+  const replies = createDraftStore(storage, STORAGE_KEYS.zoneReplyDraftPrefix);
+  const replyKey = (zoneId, parentId) => `${asText(zoneId)}.${asText(parentId)}`;
+  const clean = (entry) => entry && typeof entry.text === 'string' && entry.text.length > 0
+    ? { text: entry.text, guid: isUuid(entry.guid) ? entry.guid : null }
+    : null;
+  return {
+    loadRoot(zoneId) {
+      return clean(root.load(zoneId));
+    },
+    saveRoot(zoneId, draft) {
+      if (draft && typeof draft.text === 'string' && draft.text.length > 0) root.save(zoneId, { text: draft.text, guid: draft.guid });
+      else root.remove(zoneId);
+    },
+    removeRoot(zoneId) {
+      root.remove(zoneId);
+    },
+    loadReply(zoneId, parentId) {
+      return clean(replies.load(replyKey(zoneId, parentId)));
+    },
+    saveReply(zoneId, parentId, draft) {
+      const key = replyKey(zoneId, parentId);
+      if (draft && typeof draft.text === 'string' && draft.text.length > 0) replies.save(key, { text: draft.text, guid: draft.guid });
+      else replies.remove(key);
+    },
+    removeReply(zoneId, parentId) {
+      replies.remove(replyKey(zoneId, parentId));
+    },
+    replyKeys(zoneId) {
+      const prefix = `${STORAGE_KEYS.zoneReplyDraftPrefix}${asText(zoneId)}.`;
+      return replies.keys().filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
+    },
+    /**
+     * Most recently saved reply draft whose parent still exists in the feed.
+     * Reply drafts pointing to a missing parent are deleted from storage.
+     */
+    latestReply(zoneId, existingParentIds) {
+      const existing = existingParentIds instanceof Set ? existingParentIds : new Set(Array.isArray(existingParentIds) ? existingParentIds : []);
+      let best = null;
+      for (const parentId of this.replyKeys(zoneId)) {
+        if (!existing.has(parentId)) { replies.remove(replyKey(zoneId, parentId)); continue; }
+        const entry = clean(replies.loadEntry(replyKey(zoneId, parentId)));
+        if (!entry) continue;
+        const savedAt = Number(replies.loadEntry(replyKey(zoneId, parentId))?.savedAt) || 0;
+        if (!best || savedAt >= best.savedAt) best = { parentId, text: entry.text, guid: entry.guid, savedAt };
+      }
+      return best;
+    },
+    zoneKeys() {
+      const prefix = STORAGE_KEYS.zoneDraftPrefix;
+      return root.keys().map((key) => key.slice(prefix.length));
+    },
+    keys() {
+      return [...root.keys(), ...replies.keys()];
+    },
+    clearAll() {
+      root.clearAll();
+      replies.clearAll();
     },
   };
 }

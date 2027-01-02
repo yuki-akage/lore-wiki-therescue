@@ -6,10 +6,11 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-// v15 adds editable profile photos (square WebP avatars in every participant
-// circle, monogram fallback) on top of v14 member moderation and v13 themes.
-// The version bump refreshes every cached asset so offline starts use it too.
-const CACHE = 'the-rescue-shell-v15';
+// v19 adds admin management of game zones (migration 0012): create FlashBack /
+// FlashForward / Episode stories, close/reopen zones; closed zones are read-only.
+// v18 added writing in game zones (roots, replies, drafts, idempotent retry);
+// v17 the archive/directory UI; v16 atlas links; v15 photos; v14 moderation.
+const CACHE = 'the-rescue-shell-v19';
 
 const SHELL = [
   './index.html',

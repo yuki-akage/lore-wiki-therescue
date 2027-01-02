@@ -75,6 +75,14 @@ const RPC_SENTINELS = {
   invalid_member_status: 'Это действие недоступно для текущего статуса участника.',
   membership_not_active: 'Профиль сейчас неактивен. Вернитесь на платформу, чтобы продолжить.',
   invalid_avatar: 'Не удалось сохранить аватар. Выберите другое изображение.',
+  zone_not_found: 'Игровая зона не найдена. Возможно, ссылка устарела.',
+  reply_parent_not_in_zone: 'Не удалось ответить: сообщение, на которое вы отвечаете, больше недоступно в этой игровой зоне.',
+  // Game-zone writing / admin management (migrations 0011–0012).
+  zone_closed: 'Зона закрыта — сейчас здесь можно только читать.',
+  invalid_zone_category: 'Выберите категорию игровой зоны: FlashBack, FlashForward или Episode.',
+  invalid_zone_title: 'Укажите название игровой зоны: от 1 до 120 символов, без управляющих символов и лишних пробелов.',
+  invalid_zone_description: 'Опишите игровую зону: от 1 до 5 000 символов.',
+  invalid_zone_state: 'Это состояние игровой зоны недоступно. Зону можно только открыть или закрыть.',
 };
 
 const SESSION_CODES = new Set([
@@ -106,6 +114,14 @@ function networkMessage(context) {
       return 'Не удалось связаться с сервером. Список локаций не загружен.';
     case 'loadPosts':
       return 'Нет связи с сервером. Проверьте подключение к интернету.';
+    case 'loadZones':
+      return 'Не удалось связаться с сервером. Игровые зоны сейчас не загружены.';
+    case 'loadZonePosts':
+      return 'Не удалось связаться с сервером. Архив игровой зоны не загружен.';
+    case 'createZone':
+      return 'Не удалось создать игровую зону. Проверьте подключение — введённые данные сохранены, можно повторить попытку.';
+    case 'setZoneState':
+      return 'Не удалось изменить состояние игровой зоны. Проверьте подключение и попробуйте снова.';
     case 'editPost':
       return 'Не удалось сохранить изменения. Проверьте подключение — текст остался в окне редактирования, можно повторить попытку.';
     case 'deletePost':
@@ -135,6 +151,10 @@ function fallbackMessage(context) {
     case 'createLocation': return 'Не удалось создать локацию. Попробуйте ещё раз.';
     case 'loadLocations': return 'Не удалось загрузить список локаций. Попробуйте обновить.';
     case 'loadPosts': return 'Не удалось загрузить публикации. Попробуйте обновить.';
+    case 'loadZones': return 'Игровые зоны временно недоступны. Попробуйте обновить.';
+    case 'loadZonePosts': return 'Не удалось загрузить архив игровой зоны. Попробуйте обновить.';
+    case 'createZone': return 'Не удалось создать игровую зону. Проверьте введённые данные и попробуйте снова.';
+    case 'setZoneState': return 'Не удалось изменить состояние игровой зоны. Попробуйте ещё раз.';
     case 'editPost': return 'Не удалось сохранить изменения. Попробуйте ещё раз.';
     case 'deletePost': return 'Не удалось удалить публикацию. Попробуйте ещё раз.';
     case 'refresh': return 'Не удалось продлить сессию. Войдите снова.';
@@ -156,6 +176,14 @@ export function humanizeError(error, context = 'generic') {
   if (isSessionError(error)) return 'Сессия истекла. Войдите снова.';
   if (AUTH_SENTINELS[code] || AUTH_SENTINELS[sentinel] || AUTH_SENTINELS[messageKey]) {
     return AUTH_SENTINELS[code] || AUTH_SENTINELS[sentinel] || AUTH_SENTINELS[messageKey];
+  }
+  // Admin actions on the game-zone archive share admin_required with location
+  // creation, but the wording must name the right area.
+  if ((code === 'admin_required' || sentinel === 'admin_required' || messageKey === 'admin_required') && String(context).startsWith('zone')) {
+    return 'Управлять игровыми зонами могут только администраторы сообщества.';
+  }
+  if (context === 'createZone' && (code === 'client_guid_conflict' || sentinel === 'client_guid_conflict' || messageKey === 'client_guid_conflict')) {
+    return 'Не удалось безопасно создать игровую зону. Обновите страницу и попробуйте снова.';
   }
   if (RPC_SENTINELS[sentinel] || RPC_SENTINELS[messageKey] || RPC_SENTINELS[code]) {
     return RPC_SENTINELS[sentinel] || RPC_SENTINELS[messageKey] || RPC_SENTINELS[code];
