@@ -6,10 +6,10 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-// v16 fixes atlas return/location links for the Android app shell and refreshes
-// cached atlas scripts. v15 added editable square WebP profile photos in every
-// participant circle; v14 member moderation; v13 themes.
-const CACHE = 'the-rescue-shell-v16';
+// v17 adds the separate game-zone archive/directory UI and refreshes the shell.
+// v16 fixed atlas return/location links for the Android app shell; v15 added
+// editable square WebP profile photos; v14 member moderation; v13 themes.
+const CACHE = 'the-rescue-shell-v17';
 
 const SHELL = [
   './index.html',

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://eieqktfvgdkawrdjgswb.supabase.co; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://*.userapi.com; font-src 'self'; connect-src 'self' https://eieqktfvgdkawrdjgswb.supabase.co; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <title>The Rescue — ролевая платформа</title>
   <meta name="description" content="The Rescue — независимая ролевая платформа сообщества: локации, истории и живые обсуждения.">
   <meta name="theme-color" content="#561220">
@@ -52,6 +52,8 @@
     <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M5.8 5.8l12.4 12.4"/></symbol>
     <symbol id="i-door" viewBox="0 0 24 24"><path d="M4 21h16"/><path d="M6 21V5.5A1.5 1.5 0 0 1 7.5 4h8A1.5 1.5 0 0 1 17 5.5V21"/><path d="M13.5 12.5h.01"/><path d="M9 8.5h5"/></symbol>
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5h3.2L8.8 6h6.4l1.6 2.5H20V19H4z"/><circle cx="12" cy="13.5" r="3.3"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 12h6M9 16h6"/></symbol>
   </svg>
 
   <a class="skip-link" href="#main-content">Перейти к содержимому</a>
@@ -285,6 +287,17 @@
             <span>Новая локация</span>
           </button>
 
+          <div class="catalog__zones-wrap">
+            <a class="btn btn-block catalog__zones" id="open-zones-btn" href="#/zones" title="Игровые зоны: легенды и встречи вне карты">
+              <svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>
+              <span class="catalog__zones-label">
+                <span>Игровые зоны</span>
+                <small>вне карты · истории и встречи</small>
+              </span>
+              <span class="catalog__zones-count" id="zones-count" aria-label="Количество игровых зон">0</span>
+            </a>
+          </div>
+
           <details class="guide-menu" id="guide-menu">
             <summary class="guide-menu__toggle" aria-controls="guide-menu-links">
               <span class="guide-menu__sigil" aria-hidden="true">✦</span>
@@ -334,6 +347,7 @@
         <div id="profile-view" class="view profile-view" hidden></div>
         <section id="members-view" class="view members-view" hidden aria-label="Участники сообщества"></section>
         <section id="welcome-view" class="view welcome-view" hidden aria-labelledby="welcome-title"></section>
+        <section id="zones-view" class="view zones-view" hidden aria-label="Игровые зоны"></section>
 
         <div id="main-loading" class="main-state" role="status" aria-live="polite">
           <div class="main-state__ornament"><span class="spinner spinner--oxblood" aria-hidden="true"></span></div>
