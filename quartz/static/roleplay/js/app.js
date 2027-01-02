@@ -218,7 +218,6 @@ function createAccessState(overrides = {}) {
     membership: null,
     error: null,
     loading: false,
-    returning: false,
     ...overrides,
   };
 }
@@ -417,7 +416,6 @@ function cacheStaticDom() {
     moderationBrandCopy: $('moderation-brand-copy'),
     moderationContent: $('moderation-content'),
     moderationLogoutBtn: null,
-    moderationReturnBtn: null,
     moderationError: null,
     memberModerationDialog: $('member-moderation-dialog'),
     memberModerationForm: $('member-moderation-form'),
@@ -1315,7 +1313,7 @@ const MODERATION_COPY = Object.freeze({
   left: {
     kicker: 'Доступ приостановлен',
     brandTitle: 'Ваша история ещё не окончена.',
-    brandLead: 'Профиль и персонажи сохранены. Вы можете вернуться, когда будете готовы.',
+    brandLead: 'Доступ вернёт администрация. История и персонажи сохранены.',
     icon: 'door',
     eyebrow: 'Доступ приостановлен',
     title: 'Участие в проекте приостановлено',
@@ -1352,7 +1350,7 @@ const MODERATION_COPY = Object.freeze({
 
 /**
  * The single entry into the workspace. Every path (cold restore, password
- * sign-in, immediate signup session, auth redirect and self-return) awaits the
+ * sign-in, immediate signup session, auth redirect and session restore) awaits the
  * server-side membership check first. Nothing from the active UI is painted
  * or loaded for a non-active member; RPC failures fail closed to auth.
  * Resolves true only when the normal workspace was entered.
@@ -1426,10 +1424,10 @@ async function enterApp(user) {
 /* Membership gate: excluded-account screen (left / blocked / pending)       */
 /* ========================================================================== */
 
-function moderationReasonBlock(reason) {
+function moderationReasonBlock(reason, label = 'Причина ограничения') {
   if (!reason) return null;
-  return el('div', { class: 'moderation-reason', role: 'note', 'aria-label': 'Комментарий администрации' },
-    el('p', { class: 'moderation-reason__label' }, icon('quill'), el('span', null, 'Комментарий администрации')),
+  return el('div', { class: 'moderation-reason', role: 'note', 'aria-label': label },
+    el('p', { class: 'moderation-reason__label' }, icon('quill'), el('span', null, label)),
     el('p', { class: 'moderation-reason__text' }, reason),
   );
 }
@@ -1471,7 +1469,6 @@ function renderModerationScreen() {
   dom.moderationView.className = `auth moderation-view moderation-view--${status}`;
   renderModerationBrand(copy);
   clear(content);
-  dom.moderationReturnBtn = null;
   dom.moderationError = null;
   dom.moderationLogoutBtn = null;
   for (const part of moderationHeading(copy, status)) content.appendChild(part);
@@ -1479,33 +1476,20 @@ function renderModerationScreen() {
 
   if (status === 'left') {
     content.appendChild(el('p', { class: 'auth-card__sub moderation-lead' },
-      'Ваш профиль снят с платформы и скрыт из каталога участников. Персонажи и публикации сохранены — они снова появятся, когда вы вернётесь.'));
+      'Доступ приостановлен. Профиль снят с платформы.'));
     content.appendChild(el('p', { class: 'moderation-text' },
-      'Доступ к локациям и общению приостановлен. Вы можете вернуться на платформу самостоятельно — профиль не удалён.'));
+      'Вернуть доступ может только администратор сообщества. Доступ к локациям и общению приостановлен до решения администрации.'));
     content.appendChild(moderationReasonBlock(membership.reason));
-    const error = el('div', { class: 'form-error moderation-error', id: 'moderation-error', role: 'alert', tabindex: '-1' }, access.error || '');
-    error.hidden = !access.error;
-    dom.moderationError = error;
-    content.appendChild(error);
-    const returning = Boolean(access.returning);
-    if (membership.canReturn === true) {
-      const returnButton = el('button', {
-        type: 'button',
-        class: 'btn btn-primary btn-lg btn-block moderation-return',
-        id: 'return-to-platform-btn',
-        'data-action': 'return-from-left',
-      }, el('span', { class: 'spinner spinner--btn', 'aria-hidden': 'true' }), icon('door'), el('span', { 'data-btn-label': '' }, 'Вернуться на платформу'));
-      if (returning) setBusy(returnButton, true, 'Возвращаем доступ…', 'Вернуться на платформу');
-      dom.moderationReturnBtn = returnButton;
-      actions.appendChild(returnButton);
-    }
     const logout = moderationLogoutButton(status);
-    if (returning) logout.disabled = true;
     dom.moderationLogoutBtn = logout;
     actions.appendChild(logout);
     content.appendChild(actions);
+    content.appendChild(el('p', { class: 'moderation-note moderation-note--admin-only', id: 'moderation-admin-only-note' },
+      icon('users'),
+      el('span', null, 'Если вы считаете, что это ошибка, свяжитесь с администрацией вне платформы. Профиль, персонажи и публикации сохранены.')),
+    );
     content.appendChild(el('p', { class: 'moderation-footnote' },
-      'Если возвращение не сработает, попробуйте войти снова или обратитесь к администрации.'));
+      'Новые посты и ответы недоступны до восстановления доступа администратором сообщества.'));
     return;
   }
 
@@ -1545,7 +1529,6 @@ function showModerationScreen(membership) {
     membership,
     error: null,
     loading: false,
-    returning: false,
   });
   dom.boot.hidden = true;
   dom.authView.hidden = true;
@@ -1560,63 +1543,10 @@ function onModerationViewClick(event) {
   const target = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-action]') : null;
   if (!target || !dom.moderationView.contains(target)) return;
   const action = target.dataset.action;
-  if (action === 'return-from-left') { event.preventDefault(); void onReturnToPlatformClick(target); }
-  else if (action === 'moderation-logout') { event.preventDefault(); void onModerationLogoutClick(target); }
-}
-
-async function onReturnToPlatformClick(button) {
-  if (state.access.returning || state.access.status !== 'left' || state.access.membership?.canReturn !== true) return;
-  const user = state.user;
-  if (!user) return;
-  const seq = accessGateSeq;
-  state.access.returning = true;
-  state.access.error = null;
-  setBusy(button, true, 'Возвращаем доступ…', 'Вернуться на платформу');
-  if (dom.moderationError) { dom.moderationError.hidden = true; dom.moderationError.textContent = ''; }
-  if (dom.moderationLogoutBtn) dom.moderationLogoutBtn.disabled = true;
-  try {
-    const membership = await api.returnFromLeft();
-    if (seq !== accessGateSeq) return;
-    if (membership && membership.status === 'active') {
-      const entered = await enterApp(user);
-      if (entered) showToast('С возвращением! Доступ восстановлен.');
-      return;
-    }
-    if (membership && membership.status !== 'unknown') {
-      showModerationScreen(membership);
-      return;
-    }
-    state.access.returning = false;
-    state.access.error = 'Не удалось подтвердить восстановление доступа. Попробуйте ещё раз.';
-    renderModerationScreen();
-    try { dom.moderationError?.focus({ preventScroll: true }); } catch { /* ignore */ }
-  } catch (error) {
-    if (seq !== accessGateSeq) return;
-    if (error && (error.sentinel === 'member_blacklisted' || error.message === 'member_blacklisted')) {
-      // The account became blacklisted while this screen was open: never keep
-      // offering self-return. Refresh the authoritative state and switch.
-      let blocked = null;
-      try {
-        blocked = await api.getMyMembership();
-      } catch (refreshError) {
-        if (seq !== accessGateSeq) return;
-        if (isSessionError(refreshError)) { await handleSessionExpired(); return; }
-      }
-      if (seq !== accessGateSeq) return;
-      if (blocked && blocked.status !== 'active') showModerationScreen(blocked);
-      else showModerationScreen({ ...(state.access.membership || {}), status: 'blocked', canReturn: false });
-      return;
-    }
-    if (isSessionError(error)) { await handleSessionExpired(); return; }
-    state.access.returning = false;
-    state.access.error = humanizeError(error, 'generic');
-    renderModerationScreen();
-    try { dom.moderationError?.focus({ preventScroll: true }); } catch { /* ignore */ }
-  }
+  if (action === 'moderation-logout') { event.preventDefault(); void onModerationLogoutClick(target); }
 }
 
 async function onModerationLogoutClick(button) {
-  if (state.access.returning) return;
   accessGateSeq += 1;
   if (button) setBusy(button, true, 'Выходим…', 'Выйти из аккаунта');
   let pending = null;
@@ -4650,6 +4580,11 @@ function moderationErrorMessage(error) {
   return humanizeError(error, 'generic');
 }
 
+/** Automatic inactivity removals are authored by the sweeper, never by a human admin. */
+function isAutomaticRemovalReason(reason) {
+  return typeof reason === 'string' && /^Автоматическое снятие:/u.test(reason.trim());
+}
+
 function membersCountWord(n) {
   return pluralRu(Math.max(0, Number(n) || 0), ['участник', 'участника', 'участников']);
 }
@@ -4872,11 +4807,14 @@ function buildModeratedMemberCard(member) {
   const name = member.displayName || 'Участник';
   const username = member.username || null;
   const isLeft = member.status === 'left';
-  const statusLabel = isLeft ? 'Покинул проект' : 'Чёрный список';
+  const automatic = isLeft && (isAutomaticRemovalReason(member.reason) || ['Система', 'Автоматически'].includes(member.actorName || ''));
+  const actorLabel = automatic ? (member.actorName && !['Автоматически', 'Система'].includes(member.actorName) ? member.actorName : 'Система') : member.actorName;
+  const statusLabel = isLeft ? (automatic ? 'Снят автоматически' : 'Покинул проект') : 'Чёрный список';
   const when = formatNotificationTime(member.changedAt);
   const meta = el('div', { class: 'member-mod-meta' });
   if (when) meta.appendChild(el('span', { class: 'member-mod-meta__item' }, `Изменено: ${when}`));
-  if (member.actorName) meta.appendChild(el('span', { class: 'member-mod-meta__item' }, `Администратор: ${member.actorName}`));
+  if (automatic) meta.appendChild(el('span', { class: 'member-mod-meta__item member-mod-meta__item--automatic' }, `Автоматически: ${actorLabel}`));
+  else if (actorLabel) meta.appendChild(el('span', { class: 'member-mod-meta__item' }, `Администратор: ${actorLabel}`));
   const body = el('div', { class: 'member-card__body member-card__body--moderated' },
     el('span', { class: 'member-card__name' }, name),
     el('span', { class: `member-card__username${username ? '' : ' member-card__username--empty'}` },
@@ -4885,7 +4823,7 @@ function buildModeratedMemberCard(member) {
       icon(isLeft ? 'door' : 'ban'), el('span', null, statusLabel)),
     member.reason
       ? el('blockquote', { class: 'member-moderation-reason' },
-        el('span', { class: 'member-moderation-reason__label' }, 'Комментарий администрации'),
+        el('span', { class: 'member-moderation-reason__label' }, 'Причина ограничения'),
         el('span', { class: 'member-moderation-reason__text' }, member.reason))
       : null,
     meta.childNodes.length ? meta : null,
@@ -4893,9 +4831,10 @@ function buildModeratedMemberCard(member) {
       el('span', { class: 'member-card__stat' }, icon('quill'), charactersLabel(member.characterCount))),
   );
   const article = el('article', {
-    class: `member-card member-card--moderated member-card--${member.status}`,
+    class: `member-card member-card--moderated member-card--${member.status}${automatic ? ' member-card--automatic' : ''}`,
     'data-member-id': member.id,
     'data-member-status': member.status,
+    'data-member-auto': automatic ? 'true' : 'false',
     'aria-label': `${name}: ${statusLabel}`,
   },
     el('div', { class: 'member-card__top' },
@@ -4992,7 +4931,7 @@ function buildModeratedDirectoryContent(d) {
       el('span', { class: 'members-moderated-empty__icon', 'aria-hidden': 'true' }, icon(isLeft ? 'door' : 'ban')),
       el('h2', { class: 'members-moderated-empty__title' }, isLeft ? 'Снятых участников пока нет' : 'Чёрный список пуст'),
       el('p', { class: 'members-moderated-empty__text' }, isLeft
-        ? 'Здесь появятся участники, доступ которых приостановлен. Они смогут вернуться самостоятельно или получить доступ обратно по решению администратора.'
+        ? 'Здесь появятся участники, доступ которых приостановлен. Вернуть доступ может только администратор сообщества — вручную или для автоматически снятых участников.'
         : 'Здесь появятся участники, доступ которых закрыт навсегда. Восстановить их через платформу нельзя.'),
     );
   }
@@ -5130,14 +5069,14 @@ const MEMBER_MODERATION_MODES = Object.freeze({
   remove: {
     eyebrow: 'Модерация · приостановка доступа',
     title: 'Снять участника с платформы?',
-    intro: (name) => `Профиль участника ${name} будет снят с платформы и скрыт из каталога. Доступ к локациям и общению приостановится, а персонажи и публикации сохранятся. Публичные посты останутся на месте. Участник сможет самостоятельно вернуться кнопкой «Вернуться на платформу» на экране входа, а администратор — восстановить доступ.`,
+    intro: (name) => `Профиль участника ${name} будет снят с платформы и скрыт из каталога. Доступ к локациям и общению приостановится, а персонажи и публикации сохранятся. Публичные посты останутся на месте. Вернуть доступ участнику сможет только администратор сообщества — на экране входа он увидит, что доступ приостановлен.`,
     warning: '',
     reasonLabel: 'Комментарий для участника и журнала (необязательно)',
     reasonHint: 'До 500 символов. Комментарий увидит участник на экране приостановки доступа; он также сохранится в журнале действий.',
     confirm: 'Снять с платформы',
     busy: 'Снимаем доступ…',
     buttonClass: 'btn btn-danger',
-    toast: 'Участник снят с платформы и может вернуться.',
+    toast: 'Участник снят с платформы. Вернуть доступ может только администратор.',
   },
   blacklist: {
     eyebrow: 'Модерация · чёрный список',

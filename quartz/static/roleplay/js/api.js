@@ -383,7 +383,11 @@ export class RescueApi {
     return normalizeMembership(data);
   }
 
-  /** Reversible self-service return: only left → active; the server is authoritative. */
+  /**
+   * @deprecated Retained only for backwards compatibility with cached clients.
+   * Migration 0013 removed self-service return: the UI never calls this method,
+   * and the server rejects a left → active attempt with admin_restore_required.
+   */
   async returnFromLeft() {
     const data = await this._request('/rest/v1/rpc/return_from_left', { method: 'POST', body: {} });
     return normalizeMembership(data);
