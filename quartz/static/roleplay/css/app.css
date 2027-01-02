@@ -14224,3 +14224,60 @@ html[data-theme='dark'] .zone-card.is-created {
     transition: none;
   }
 }
+
+/* ==========================================================================
+   Membership 0013 · administrator-only restore (no self-return)
+   Left/blocked screens keep one action — sign out; the note explains who can
+   restore access. Automatically suspended members are labelled separately.
+   ========================================================================== */
+
+.moderation-note--admin-only {
+  gap: 10px;
+  margin-top: 14px;
+  padding: 13px 15px;
+  border-color: rgba(179, 134, 74, 0.42);
+  border-left: 3px solid #b3864a;
+  border-radius: 6px 14px 14px 6px;
+  color: #4b2d22;
+  background: linear-gradient(150deg, #fdf6e8 0%, #f8ecd9 100%);
+  font-size: 13.3px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+
+.moderation-note--admin-only .icon {
+  flex: none;
+  color: #8e652b;
+}
+
+.moderation-view--left .moderation-actions {
+  margin-top: 4px;
+}
+
+html[data-theme='dark'] .moderation-note--admin-only {
+  color: #f2e1d3;
+  border-color: rgba(224, 185, 120, 0.26);
+  border-left-color: var(--gold);
+  background: linear-gradient(150deg, rgba(224, 185, 120, 0.12) 0%, rgba(224, 185, 120, 0.055) 100%);
+}
+
+html[data-theme='dark'] .moderation-note--admin-only .icon {
+  color: #e8c287;
+}
+
+.member-mod-meta__item--automatic {
+  color: #8a5a20;
+  font-weight: 700;
+}
+
+html[data-theme='dark'] .member-mod-meta__item--automatic {
+  color: #e7bf82;
+}
+
+.member-card--automatic .member-status-badge--left {
+  border-color: rgba(179, 134, 74, 0.48);
+}
+
+html[data-theme='dark'] .member-card--automatic .member-status-badge--left {
+  border-color: rgba(224, 185, 120, 0.36);
+}
