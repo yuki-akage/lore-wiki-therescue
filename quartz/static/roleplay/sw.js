@@ -6,11 +6,13 @@
  * untouched, and same-origin /rest/ or /auth/ paths are never intercepted.
  * No private post, profile or token response can end up in CacheStorage.
  */
-// v19 adds admin management of game zones (migration 0012): create FlashBack /
+// v20 makes restoration administrator-only (migration 0013): the suspended
+// member screen has no self-return control and explains the admin-only policy;
+// admin-led inactivity is shown as «Система». v19 added game-zone management,
 // FlashForward / Episode stories, close/reopen zones; closed zones are read-only.
 // v18 added writing in game zones (roots, replies, drafts, idempotent retry);
 // v17 the archive/directory UI; v16 atlas links; v15 photos; v14 moderation.
-const CACHE = 'the-rescue-shell-v19';
+const CACHE = 'the-rescue-shell-v20';
 
 const SHELL = [
   './index.html',
