@@ -8,7 +8,7 @@
 import { ApiError, AuthError } from './errors.js';
 import {
   normalizeLocations, normalizePost, normalizePosts, normalizeRole, trustedAvatarData,
-  normalizeGameZones, normalizeGameZonePosts, normalizeGameZonePost,
+  normalizeGameZone, normalizeGameZones, normalizeGameZonePosts, normalizeGameZonePost,
 } from './model.js';
 
 const MAX_ROWS = 1000;
@@ -316,6 +316,38 @@ export class RescueApi {
     const post = normalizeGameZonePost(row);
     if (!post) throw new ApiError('unexpected publish_game_zone_post payload', { status: 502, code: 'bad_payload', kind: 'server' });
     return post;
+  }
+
+  /**
+   * Admin-only creation of a new app game zone. The RPC returns setof the
+   * 19-column directory row; normalization adds source/createdBy/clientGuid.
+   * p_client_guid makes retries idempotent for the same admin.
+   */
+  async createGameZone({ category, title, description, clientGuid = null } = {}) {
+    const payload = {
+      p_category: category,
+      p_title: title,
+      p_description: description,
+      p_client_guid: clientGuid ?? null,
+    };
+    const data = await this._request('/rest/v1/rpc/create_game_zone', { method: 'POST', body: payload });
+    const row = Array.isArray(data) ? data[0] : data;
+    const zone = normalizeGameZone(row);
+    if (!zone) throw new ApiError('unexpected create_game_zone payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    return zone;
+  }
+
+  /** Admin-only open/closed transition; returns the full updated directory row. */
+  async adminSetGameZoneState({ zoneId, archiveState } = {}) {
+    const payload = {
+      p_zone_id: zoneId,
+      p_archive_state: archiveState,
+    };
+    const data = await this._request('/rest/v1/rpc/admin_set_game_zone_state', { method: 'POST', body: payload });
+    const row = Array.isArray(data) ? data[0] : data;
+    const zone = normalizeGameZone(row);
+    if (!zone) throw new ApiError('unexpected admin_set_game_zone_state payload', { status: 502, code: 'bad_payload', kind: 'server' });
+    return zone;
   }
 
   /** Safe public member card by nickname or UUID (authenticated members only via RLS). */

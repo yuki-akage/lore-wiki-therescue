@@ -13,7 +13,8 @@ import {
   sortLocationsForCatalog, filterLocations, buildThreads, mergePosts,
   parseHashRoute, buildLocationHash, createDraftStore, resolveLocationTarget, normalizeRole, trustedAvatarData, AVATAR_DATA_PREFIX,
   ZONE_CATEGORIES, ZONE_CATEGORY_LABELS, zoneArchiveStateLabel, filterGameZones, zoneCategoryCounts, zoneExcerpt,
-  resolveZoneTarget, buildZoneHash, createdAsc,
+  resolveZoneTarget, buildZoneHash, createdAsc, mergeZonePost, validateZonePostBody, createZoneDraftStore,
+  validateZoneAdminTitle, validateZoneAdminDescription, validateZoneAdminCategory, mergeGameZone,
 } from './model.js';
 import {
   uuidv4, isUuid, formatTimestamp, formatClock, countLabel, initialOf, toneFor,
@@ -31,6 +32,8 @@ const auth = new GoTrueAuthAdapter({ config: APP_CONFIG, storage: window.localSt
 const api = new RescueApi({ config: APP_CONFIG, auth });
 const vkAuth = new VkIdAuthAdapter({ config: APP_CONFIG });
 const drafts = createDraftStore(window.localStorage);
+// Zone drafts are deliberately separate from location drafts (own prefixes).
+const zoneDrafts = createZoneDraftStore(window.localStorage);
 // Android WebView opens index.html?embedded=app#/location/<legacy_topic_id>.
 // Normal browser/PWA use leaves this false and keeps PWA install/SW behaviour.
 const EMBEDDED_MODE = isEmbeddedMode(window.location.search);
@@ -247,6 +250,33 @@ function createZoneDetailState(overrides = {}) {
   };
 }
 
+function createZoneComposerState(overrides = {}) {
+  return {
+    zoneId: null,
+    mode: 'root', // root | reply
+    replyToId: null,
+    root: { text: '', guid: null },
+    reply: { text: '', guid: null },
+    sending: false,
+    error: null,
+    ...overrides,
+  };
+}
+
+function createZoneAdminState(overrides = {}) {
+  return {
+    dialogOpen: false,
+    draft: { category: 'episode', title: '', description: '', guid: null },
+    sending: false,
+    error: null,
+    fieldErrors: { category: null, title: null, description: null },
+    stateBusyZoneId: null,
+    stateError: null,
+    highlightId: null,
+    ...overrides,
+  };
+}
+
 function createZonesState(overrides = {}) {
   return {
     items: [],
@@ -257,6 +287,8 @@ function createZonesState(overrides = {}) {
     active: false,
     mode: null, // directory | zone
     detail: createZoneDetailState(),
+    composer: createZoneComposerState(),
+    admin: createZoneAdminState(),
     ...overrides,
   };
 }
@@ -536,6 +568,24 @@ function bindStaticEvents() {
     dom.membersView.addEventListener('click', onMembersClick);
     dom.membersView.addEventListener('keydown', onMembersKeydown);
     dom.zonesView?.addEventListener('click', onZonesClick);
+    dom.zonesView?.addEventListener('input', onZoneComposerInput);
+    dom.zonesView?.addEventListener('submit', onZoneComposerSubmit);
+    dom.zonesView?.addEventListener('keydown', onZoneComposerKeydown);
+    const zoneAdminDialog = document.getElementById('zone-admin-dialog');
+    document.getElementById('zone-admin-close')?.addEventListener('click', () => closeZoneAdminDialog());
+    document.getElementById('zone-admin-cancel')?.addEventListener('click', () => closeZoneAdminDialog());
+    document.getElementById('zone-admin-form')?.addEventListener('submit', onZoneAdminFormSubmit);
+    document.getElementById('zone-admin-form')?.addEventListener('input', onZoneAdminFormInput);
+    zoneAdminDialog?.addEventListener('cancel', (event) => {
+      if (state.zones?.admin?.sending) event.preventDefault();
+    });
+    zoneAdminDialog?.addEventListener('close', () => {
+      const admin = state.zones?.admin;
+      if (!admin) return;
+      if (!admin.sending) resetZoneAdminDraft();
+      admin.dialogOpen = false;
+      admin.stateError = null;
+    });
   dom.welcomeView?.addEventListener('click', (event) => {
     if (event.target.closest('#welcome-notifications')) state.pendingNotificationsScroll = true;
   });
@@ -1169,6 +1219,8 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   for (const dialog of [dom.profileDialog, dom.characterDialog, dom.characterDeleteDialog, dom.postEditDialog, dom.postDeleteDialog, dom.memberModerationDialog]) {
     if (dialog && dialog.open) { try { dialog.close(); } catch { /* ignore */ } }
   }
+  const zoneAdminDialog = document.getElementById('zone-admin-dialog');
+  if (zoneAdminDialog && zoneAdminDialog.open) { try { zoneAdminDialog.close(); } catch { /* ignore */ } }
   if (dom.profileView) {
     clear(dom.profileView);
     dom.profileView.hidden = true;
@@ -1194,7 +1246,10 @@ function resetWorkspace({ clearDrafts = false } = {}) {
   state.create.processing = false;
   state.create.processingSeq = (state.create.processingSeq || 0) + 1;
   state.create.coverData = null;
-  if (clearDrafts) drafts.clearAll();
+  if (clearDrafts) {
+    drafts.clearAll();
+    zoneDrafts.clearAll();
+  }
   if (dom.createDialog?.open) dom.createDialog.close();
   if (dom.catalog) {
     dom.catalog.classList.remove('is-open');
@@ -4366,6 +4421,12 @@ function applyOwnProfile(profile) {
   }
   updateUserChip();
   syncAdminUi();
+  // The confirmed role can arrive after #zones was already painted: reveal or
+  // remove admin-only create/state controls in place, without changing data.
+  if (state.zones?.active && state.zones.loaded && ((previousRole === 'admin') !== (role === 'admin'))) {
+    if (!isAdmin() && state.zones.admin?.dialogOpen) closeZoneAdminDialog();
+    renderZones();
+  }
   // The admin role often arrives after #/members/ was already painted. Refresh
   // the directory in place so tabs and moderation controls appear only once
   // the confirmed role is known, and load the private moderation list then.
@@ -6554,6 +6615,7 @@ function openZonesDirectory() {
   if (state.ui.catalogOpen) closeCatalog();
   const z = state.zones;
   z.detail = createZoneDetailState({ requestId: (z.detail?.requestId || 0) + 1 });
+  z.composer = createZoneComposerState();
   z.active = true;
   z.mode = 'directory';
   if (state.locations.loading || state.locations.loaded) renderCatalog();
@@ -6580,6 +6642,7 @@ function openZoneDetail(routeRef) {
   const z = state.zones;
   const requestId = (z.detail?.requestId || 0) + 1;
   z.detail = createZoneDetailState({ routeRef: ref, status: 'waiting', requestId });
+  z.composer = createZoneComposerState();
   z.active = true;
   z.mode = 'zone';
   if (state.locations.loading || state.locations.loaded) renderCatalog();
@@ -6634,6 +6697,7 @@ async function loadZonePosts(zoneId, requestId, epoch) {
     state.zones.detail.posts = [...posts].sort(createdAsc);
     state.zones.detail.status = 'ready';
     state.zones.detail.error = null;
+    hydrateZoneComposer(zoneId, state.zones.detail.posts);
     renderZones();
   } catch (error) {
     if (!isCurrent()) return;
@@ -6658,9 +6722,12 @@ function retryZonePosts() {
 function closeZonesView() {
   const z = state.zones;
   if (!z) return;
+  closeZoneAdminDialog();
   z.active = false;
   z.mode = null;
   z.detail = createZoneDetailState({ requestId: (z.detail?.requestId || 0) + 1 });
+  z.composer = createZoneComposerState();
+  z.admin = createZoneAdminState();
   if (dom.zonesView) {
     clear(dom.zonesView);
     dom.zonesView.hidden = true;
@@ -6695,6 +6762,609 @@ function onZonesClick(event) {
     event.preventDefault();
     state.zones.filter = 'all';
     renderZones();
+  } else if (action === 'zone-reply-to') {
+    event.preventDefault();
+    beginZoneReply(actionEl.dataset.postId);
+  } else if (action === 'zone-reply-cancel') {
+    event.preventDefault();
+    cancelZoneReply();
+  } else if (action === 'zone-admin-create') {
+    event.preventDefault();
+    openZoneAdminCreate();
+  } else if (action === 'zone-admin-toggle-state') {
+    event.preventDefault();
+    void toggleZoneAdminState(actionEl.dataset.zoneId || '');
+  }
+}
+
+/* ---------- Zone composer: new roots and replies, drafts, idempotent retry ---------- */
+
+function activeZoneDraft(composer) {
+  return composer.mode === 'reply' ? composer.reply : composer.root;
+}
+
+function persistZoneComposerDraft(composer, draft) {
+  if (!composer.zoneId) return;
+  if (composer.mode === 'reply' && composer.replyToId) zoneDrafts.saveReply(composer.zoneId, composer.replyToId, { text: draft.text, guid: draft.guid });
+  else zoneDrafts.saveRoot(composer.zoneId, { text: draft.text, guid: draft.guid });
+}
+
+/**
+ * Restore this zone's root draft and, when its parent still exists in the
+ * freshly loaded feed, the most recent reply draft. Orphan reply drafts are
+ * removed by the store; the root draft is never touched by reply switching.
+ */
+function hydrateZoneComposer(zoneId, posts) {
+  const composer = createZoneComposerState({ zoneId });
+  const savedRoot = zoneDrafts.loadRoot(zoneId);
+  if (savedRoot) {
+    let guid = savedRoot.guid;
+    if (savedRoot.text.trim() && !guid) {
+      guid = uuidv4();
+      zoneDrafts.saveRoot(zoneId, { text: savedRoot.text, guid });
+    }
+    composer.root = { text: savedRoot.text, guid: guid || null };
+  }
+  const existingIds = new Set((Array.isArray(posts) ? posts : []).map((post) => post.id));
+  const savedReply = zoneDrafts.latestReply(zoneId, existingIds);
+  if (savedReply) {
+    let guid = savedReply.guid;
+    if (savedReply.text.trim() && !guid) {
+      guid = uuidv4();
+      zoneDrafts.saveReply(zoneId, savedReply.parentId, { text: savedReply.text, guid });
+    }
+    composer.mode = 'reply';
+    composer.replyToId = savedReply.parentId;
+    composer.reply = { text: savedReply.text, guid: guid || null };
+  }
+  state.zones.composer = composer;
+  return composer;
+}
+
+function focusZoneComposer() {
+  const input = document.getElementById('zone-composer-input');
+  const card = document.getElementById('zone-composer');
+  if (!input || !card) return;
+  try { card.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' }); } catch { /* ignore */ }
+  try { input.focus({ preventScroll: true }); } catch { try { input.focus(); } catch { /* ignore */ } }
+}
+
+function beginZoneReply(postId) {
+  const z = state.zones;
+  const d = z.detail;
+  const c = z.composer;
+  if (!state.user || !z.active || z.mode !== 'zone' || !d || d.status !== 'ready' || !c || !c.zoneId || c.sending) return;
+  const parent = d.posts.find((post) => post.id === postId);
+  if (!parent) return;
+  if (c.mode === 'reply' && c.replyToId === postId) {
+    focusZoneComposer();
+    return;
+  }
+  const saved = zoneDrafts.loadReply(c.zoneId, postId);
+  let guid = saved?.guid || null;
+  if (saved && saved.text.trim() && !guid) {
+    guid = uuidv4();
+    zoneDrafts.saveReply(c.zoneId, postId, { text: saved.text, guid });
+  }
+  c.mode = 'reply';
+  c.replyToId = postId;
+  c.reply = saved ? { text: saved.text, guid } : { text: '', guid: null };
+  c.error = null;
+  renderZones();
+  window.requestAnimationFrame(() => focusZoneComposer());
+}
+
+function cancelZoneReply() {
+  const c = state.zones.composer;
+  if (!c || c.sending || c.mode !== 'reply') return;
+  // The root draft lives in c.root (and its own localStorage key) untouched.
+  c.mode = 'root';
+  c.replyToId = null;
+  c.reply = { text: '', guid: null };
+  c.error = null;
+  renderZones();
+  window.requestAnimationFrame(() => focusZoneComposer());
+}
+
+function syncZoneComposerControls() {
+  const z = state.zones;
+  const c = z.composer;
+  const input = document.getElementById('zone-composer-input');
+  if (!c || !c.zoneId || !input) return;
+  const draft = activeZoneDraft(c);
+  const max = LIMITS.postMax;
+  const len = draft.text.length;
+  input.disabled = c.sending;
+  const counter = document.getElementById('zone-composer-count');
+  if (counter) {
+    counter.textContent = `${formatInt(len)} / ${formatInt(max)}`;
+    counter.classList.toggle('is-near', len >= max * 0.9 && len < max);
+    counter.classList.toggle('is-full', len >= max);
+  }
+  const error = document.getElementById('zone-composer-error');
+  if (error) {
+    if (c.error) {
+      error.textContent = c.error;
+      error.hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+    } else {
+      error.hidden = true;
+      error.textContent = '';
+      input.removeAttribute('aria-invalid');
+    }
+  }
+  const submit = document.getElementById('zone-composer-submit');
+  if (submit) {
+    const reply = c.mode === 'reply';
+    submit.disabled = Boolean(c.sending) || !draft.text.trim() || draft.text.trim().length > max;
+    submit.classList.toggle('is-busy', Boolean(c.sending));
+    submit.setAttribute('aria-busy', c.sending ? 'true' : 'false');
+    const label = submit.querySelector('[data-btn-label]');
+    if (label) label.textContent = c.sending ? (reply ? 'Отправляем ответ…' : 'Публикуем…') : (reply ? 'Опубликовать ответ' : 'Опубликовать пост');
+  }
+  const cancel = document.getElementById('zone-composer-cancel');
+  if (cancel) cancel.disabled = Boolean(c.sending);
+  for (const button of dom.zonesView ? dom.zonesView.querySelectorAll('[data-action="zone-reply-to"]') : []) button.disabled = Boolean(c.sending);
+}
+
+function onZoneComposerInput(event) {
+  const target = event.target;
+  if (!target || target.id !== 'zone-composer-input') return;
+  const z = state.zones;
+  const c = z.composer;
+  if (!z.active || z.mode !== 'zone' || !c || !c.zoneId || c.sending) return;
+  const draft = activeZoneDraft(c);
+  const value = target.value;
+  draft.text = value;
+  c.error = null;
+  // New typed text = new message = new idempotency key. An unchanged draft
+  // after a failed request keeps its guid until the user retries or edits it.
+  draft.guid = value.trim() ? uuidv4() : null;
+  if (value.length > 0) persistZoneComposerDraft(c, draft);
+  else if (c.mode === 'reply' && c.replyToId) zoneDrafts.removeReply(c.zoneId, c.replyToId);
+  else zoneDrafts.removeRoot(c.zoneId);
+  syncZoneComposerControls();
+}
+
+function onZoneComposerKeydown(event) {
+  const target = event.target;
+  if (!target || target.id !== 'zone-composer-input') return;
+  const c = state.zones.composer;
+  if (!c) return;
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.altKey) {
+    event.preventDefault();
+    if (c.sending) return;
+    const form = document.getElementById('zone-composer-form');
+    if (!form) return;
+    if (typeof form.requestSubmit === 'function') { try { form.requestSubmit(); } catch { /* handled by validation */ } }
+    else void onZoneComposerSubmit({ target: form, preventDefault() {} });
+    return;
+  }
+  if (event.key === 'Escape' && c.mode === 'reply' && !c.sending) {
+    event.preventDefault();
+    cancelZoneReply();
+  }
+}
+
+function focusPublishedZonePost(postId) {
+  if (!postId) return;
+  const target = document.getElementById(`zone-post-${postId}`);
+  if (!target) return;
+  target.classList.add('is-new');
+  try { target.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' }); } catch { /* ignore */ }
+  try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch { /* ignore */ } }
+}
+
+async function onZoneComposerSubmit(event) {
+  const form = event && event.target;
+  if (!form || form.id !== 'zone-composer-form') return;
+  event.preventDefault();
+  const z = state.zones;
+  const d = z.detail;
+  const c = z.composer;
+  if (!state.user || !z.active || z.mode !== 'zone' || !d || d.status !== 'ready' || !c || !c.zoneId || c.sending) return;
+  const draft = activeZoneDraft(c);
+  const input = document.getElementById('zone-composer-input');
+  if (input) draft.text = input.value;
+  const validation = validateZonePostBody(draft.text, LIMITS.postMax);
+  if (!validation.ok) {
+    c.error = validation.error;
+    syncZoneComposerControls();
+    if (input) { try { input.focus(); } catch { /* ignore */ } }
+    return;
+  }
+  const mode = c.mode;
+  const replyToId = mode === 'reply' ? c.replyToId : null;
+  if (mode === 'reply' && !replyToId) {
+    c.error = 'Не удалось ответить: сообщение, на которое вы отвечаете, больше недоступно.';
+    syncZoneComposerControls();
+    return;
+  }
+  if (!isUuid(draft.guid)) draft.guid = uuidv4();
+  const guid = draft.guid;
+  const zoneId = c.zoneId;
+  persistZoneComposerDraft(c, draft);
+  c.sending = true;
+  c.error = null;
+  syncZoneComposerControls();
+  const epoch = state.epoch;
+  const detailRequestId = d.requestId;
+  const composerRef = c;
+  try {
+    const saved = await api.publishGameZonePost({ zoneId, body: validation.body, replyToPostId: replyToId, clientGuid: guid });
+    if (epoch !== state.epoch) return;
+    if (mode === 'reply' && replyToId) zoneDrafts.removeReply(zoneId, replyToId);
+    else zoneDrafts.removeRoot(zoneId);
+    const live = state.zones;
+    const zone = live.items.find((item) => item.id === zoneId) || null;
+    const sameComposer = live.composer === composerRef && live.active && live.mode === 'zone'
+      && live.detail && live.detail.requestId === detailRequestId && live.detail.zoneId === zoneId;
+    let added = false;
+    if (sameComposer && live.detail.status === 'ready') {
+      const merged = mergeZonePost(live.detail.posts, saved);
+      live.detail.posts = merged.posts;
+      added = merged.added;
+      if (added && zone) zone.commentsCount = (Number(zone.commentsCount) || 0) + 1;
+    } else if (zone) {
+      const alreadyKnown = live.detail && live.detail.zoneId === zoneId && Array.isArray(live.detail.posts) && live.detail.posts.some((post) => post.id === saved.id);
+      if (!alreadyKnown) {
+        zone.commentsCount = (Number(zone.commentsCount) || 0) + 1;
+        added = true;
+      }
+    }
+    if (sameComposer) {
+      composerRef.sending = false;
+      composerRef.error = null;
+      if (mode === 'reply') {
+        composerRef.mode = 'root';
+        composerRef.replyToId = null;
+        composerRef.reply = { text: '', guid: null };
+      } else {
+        composerRef.root = { text: '', guid: null };
+      }
+      renderZones();
+      focusPublishedZonePost(saved.id);
+    } else if (live.active && live.mode === 'directory') {
+      renderZones();
+    }
+    showToast(mode === 'reply' ? 'Ответ опубликован в игровой зоне.' : 'Пост опубликован в игровой зоне.');
+  } catch (error) {
+    if (epoch !== state.epoch) return;
+    composerRef.sending = false;
+    if (isSessionError(error)) {
+      await handleSessionExpired();
+      return;
+    }
+    // Keep the exact text and idempotency key: retry replays the same post.
+    if (mode === 'reply' && replyToId) zoneDrafts.saveReply(zoneId, replyToId, { text: draft.text, guid: draft.guid });
+    else zoneDrafts.saveRoot(zoneId, { text: draft.text, guid: draft.guid });
+    if (isZoneClosedError(error)) {
+      // The zone was closed by an admin while this composer was open. The RPC
+      // rejects new posts/replies; switch the current view to read-only while
+      // preserving the private draft for a possible reopen.
+      const now = state.zones;
+      const closedZone = now.items.find((item) => item.id === zoneId);
+      if (closedZone) closedZone.archiveState = 'closed';
+      composerRef.error = null;
+      if (now.composer === composerRef && now.active && now.mode === 'zone') renderZones();
+      showToast(humanizeError(error, 'publish'), { error: true });
+      return;
+    }
+    composerRef.error = humanizeError(error, 'publish');
+    if (state.zones.composer === composerRef && state.zones.active && state.zones.mode === 'zone') syncZoneComposerControls();
+  }
+}
+
+/* ---------- Admin management of game zones (migration 0012) ---------- */
+
+function zoneIsWritable(zone) {
+  return Boolean(zone && zone.archiveState === 'open');
+}
+
+function isZoneClosedError(error) {
+  if (!error) return false;
+  const keys = [error.code, error.sentinel, error.message].map((value) => String(value || '').trim().toLowerCase());
+  return keys.includes('zone_closed');
+}
+
+const ZONE_ADMIN_IDLE = Object.freeze({ category: 'episode', title: '', description: '', guid: null });
+
+function resetZoneAdminDraft() {
+  const admin = state.zones?.admin;
+  if (!admin) return;
+  admin.draft = { ...ZONE_ADMIN_IDLE };
+  admin.fieldErrors = { category: null, title: null, description: null };
+  admin.sending = false;
+  admin.error = null;
+  admin.dialogOpen = false;
+}
+
+function zoneAdminControls() {
+  return {
+    dialog: document.getElementById('zone-admin-dialog'),
+    form: document.getElementById('zone-admin-form'),
+    title: document.getElementById('zone-admin-title-input'),
+    description: document.getElementById('zone-admin-description-input'),
+    titleCount: document.getElementById('zone-admin-title-count'),
+    descriptionCount: document.getElementById('zone-admin-description-count'),
+    titleError: document.getElementById('zone-admin-title-error'),
+    descriptionError: document.getElementById('zone-admin-description-error'),
+    categoryError: document.getElementById('zone-admin-category-error'),
+    generalError: document.getElementById('zone-admin-error'),
+    submit: document.getElementById('zone-admin-submit'),
+    radios: [...document.querySelectorAll('input[name="zone-admin-category"]')],
+  };
+}
+
+function syncZoneAdminDialog() {
+  const admin = state.zones?.admin;
+  const ui = zoneAdminControls();
+  if (!admin || !ui.form) return;
+  const sending = Boolean(admin.sending);
+  for (const radio of ui.radios) radio.disabled = sending;
+  for (const input of [ui.title, ui.description]) if (input) input.disabled = sending;
+  if (ui.titleCount) ui.titleCount.textContent = `${formatInt(ui.title?.value.length || 0)} / ${formatInt(120)}`;
+  if (ui.descriptionCount) ui.descriptionCount.textContent = `${formatInt(ui.description?.value.length || 0)} / ${formatInt(5000)}`;
+  for (const [key, input, node] of [['title', ui.title, ui.titleError], ['description', ui.description, ui.descriptionError]]) {
+    const message = admin.fieldErrors?.[key] || '';
+    if (node) { node.textContent = message; node.hidden = !message; }
+    if (input) { if (message) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid'); }
+  }
+  if (ui.categoryError) {
+    ui.categoryError.textContent = admin.fieldErrors?.category || '';
+    ui.categoryError.hidden = !admin.fieldErrors?.category;
+  }
+  if (ui.generalError) {
+    ui.generalError.textContent = admin.error || '';
+    ui.generalError.hidden = !admin.error;
+  }
+  if (ui.submit) setBusy(ui.submit, sending, 'Создаём зону…', 'Создать игровую зону');
+}
+
+function populateZoneAdminDialog() {
+  const admin = state.zones.admin;
+  const ui = zoneAdminControls();
+  if (!ui.form) return;
+  for (const radio of ui.radios) radio.checked = radio.value === admin.draft.category;
+  if (ui.title) ui.title.value = admin.draft.title || '';
+  if (ui.description) ui.description.value = admin.draft.description || '';
+  syncZoneAdminDialog();
+}
+
+function openZoneAdminCreate() {
+  if (!state.user || !isAdmin() || !state.zones.active || state.zones.mode !== 'directory' || !state.zones.loaded) return;
+  const admin = state.zones.admin;
+  if (admin.sending || admin.dialogOpen) return;
+  resetZoneAdminDraft();
+  admin.draft = { ...ZONE_ADMIN_IDLE };
+  admin.dialogOpen = true;
+  admin.stateError = null;
+  populateZoneAdminDialog();
+  const dialog = document.getElementById('zone-admin-dialog');
+  if (!dialog) return;
+  try { dialog.showModal(); } catch { admin.dialogOpen = false; return; }
+  window.requestAnimationFrame(() => {
+    const title = document.getElementById('zone-admin-title-input');
+    if (title) { try { title.focus({ preventScroll: true }); } catch { /* ignore */ } }
+  });
+}
+
+function closeZoneAdminDialog() {
+  const admin = state.zones?.admin;
+  if (!admin || admin.sending) return;
+  const dialog = document.getElementById('zone-admin-dialog');
+  if (dialog && dialog.open) { try { dialog.close(); } catch { /* ignore */ } }
+  else resetZoneAdminDraft();
+  admin.stateError = null;
+}
+
+function onZoneAdminFormInput(event) {
+  const admin = state.zones?.admin;
+  if (!admin || !admin.dialogOpen || admin.sending) return;
+  const target = event.target;
+  if (!target) return;
+  if (target.name === 'zone-admin-category') {
+    admin.draft.category = target.value;
+    admin.fieldErrors.category = null;
+  } else if (target.id === 'zone-admin-title-input') {
+    admin.draft.title = target.value;
+    admin.fieldErrors.title = null;
+  } else if (target.id === 'zone-admin-description-input') {
+    admin.draft.description = target.value;
+    admin.fieldErrors.description = null;
+  } else {
+    return;
+  }
+  // Any edit after a failed request is a new creation intent: rotate the guid.
+  admin.draft.guid = null;
+  admin.error = null;
+  syncZoneAdminDialog();
+}
+
+async function onZoneAdminFormSubmit(event) {
+  event.preventDefault();
+  if (!state.user || !isAdmin() || !state.zones.active) return;
+  const admin = state.zones.admin;
+  if (!admin || !admin.dialogOpen || admin.sending) return;
+  const ui = zoneAdminControls();
+  const rawCategory = ui.radios.find((radio) => radio.checked)?.value || '';
+  const rawTitle = ui.title?.value || '';
+  const rawDescription = ui.description?.value || '';
+  admin.draft.category = rawCategory;
+  admin.draft.title = rawTitle;
+  admin.draft.description = rawDescription;
+  const category = validateZoneAdminCategory(rawCategory);
+  const title = validateZoneAdminTitle(rawTitle);
+  const description = validateZoneAdminDescription(rawDescription);
+  const fieldErrors = { category: category.error, title: title.error, description: description.error };
+  if (!category.ok || !title.ok || !description.ok) {
+    admin.fieldErrors = fieldErrors;
+    admin.error = null;
+    admin.draft.guid = null;
+    syncZoneAdminDialog();
+    if (!category.ok && ui.radios[0]) ui.radios[0].focus();
+    else if (!title.ok && ui.title) ui.title.focus();
+    else if (!description.ok && ui.description) ui.description.focus();
+    return;
+  }
+  if (!isUuid(admin.draft.guid)) admin.draft.guid = uuidv4();
+  const guid = admin.draft.guid;
+  admin.sending = true;
+  admin.error = null;
+  admin.fieldErrors = { category: null, title: null, description: null };
+  syncZoneAdminDialog();
+  const epoch = state.epoch;
+  const adminRef = admin;
+  try {
+    const saved = await api.createGameZone({ category: category.value, title: title.value, description: description.value, clientGuid: guid });
+    if (epoch !== state.epoch) return;
+    adminRef.sending = false;
+    adminRef.draft.guid = null;
+    resetZoneAdminDraft();
+    const dialog = document.getElementById('zone-admin-dialog');
+    if (dialog && dialog.open) { try { dialog.close(); } catch { /* ignore */ } }
+    state.zones.items = mergeGameZone(state.zones.items, saved);
+    state.zones.filter = 'all';
+    state.zones.error = null;
+    adminRef.stateError = null;
+    adminRef.highlightId = saved.id;
+    syncZonesNav();
+    if (state.zones.active) renderZones();
+    showToast('Игровая зона создана и открыта для постов.');
+    const createdId = saved.id;
+    window.requestAnimationFrame(() => {
+      const card = document.getElementById(`zone-card-${createdId}`);
+      if (!card) return;
+      try { card.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' }); } catch { /* ignore */ }
+      try { card.focus({ preventScroll: true }); } catch { /* ignore */ }
+    });
+    window.setTimeout(() => {
+      if (state.zones?.admin?.highlightId === createdId) state.zones.admin.highlightId = null;
+    }, 2600);
+  } catch (error) {
+    if (epoch !== state.epoch) return;
+    adminRef.sending = false;
+    if (isSessionError(error)) {
+      await handleSessionExpired();
+      return;
+    }
+    // Keep fields and the same client_guid: retrying replays the same zone.
+    adminRef.error = humanizeError(error, 'createZone');
+    syncZoneAdminDialog();
+  }
+}
+
+function buildZoneAdminStateButton(zone, { detail = false } = {}) {
+  const admin = state.zones.admin;
+  const isOpen = zone.archiveState === 'open';
+  const target = isOpen ? 'closed' : 'open';
+  const busy = admin.stateBusyZoneId === zone.id;
+  const composerBusy = !detail && state.zones.mode === 'zone' && Boolean(state.zones.composer?.sending);
+  const disabled = busy || composerBusy || (detail && state.zones.composer?.sending);
+  const idleLabel = isOpen ? 'Закрыть' : 'Открыть';
+  const busyLabel = isOpen ? 'Закрываем…' : 'Открываем…';
+  return el('button', {
+    type: 'button',
+    id: 'zone-admin-toggle-' + zone.id,
+    class: `btn btn-sm zone-admin-btn zone-admin-btn--${isOpen ? 'close' : 'open'}${busy ? ' is-busy' : ''}`,
+    'data-action': 'zone-admin-toggle-state',
+    'data-zone-id': zone.id,
+    'data-target-state': target,
+    'aria-label': `${idleLabel} игровую зону «${zone.title}»`,
+    'aria-busy': busy ? 'true' : 'false',
+    disabled: disabled ? true : null,
+    title: isOpen ? 'Закрыть зону: новые посты и ответы станут недоступны' : 'Открыть зону для новых постов и ответов',
+  },
+    el('span', { class: 'spinner spinner--btn', 'aria-hidden': 'true' }),
+    icon(isOpen ? 'archive' : 'door', 'icon--idle'),
+    el('span', { 'data-btn-label': true }, busy ? busyLabel : idleLabel),
+  );
+}
+
+function buildZonesAdminDirectoryBar() {
+  const admin = state.zones.admin;
+  const bar = el('section', { class: 'zones-admin-bar', id: 'zones-admin-bar', 'aria-label': 'Управление игровыми зонами' },
+    el('span', { class: 'zones-admin-bar__icon', 'aria-hidden': 'true' }, icon('quill')),
+    el('div', { class: 'zones-admin-bar__copy' },
+      el('p', { class: 'zones-admin-bar__eyebrow' }, 'Только для администрации'),
+      el('p', { class: 'zones-admin-bar__text' }, 'Создавайте новые истории. Закрыть или открыть существующую можно прямо на карточке.'),
+    ),
+    el('button', { type: 'button', class: 'btn btn-primary zones-admin-bar__create', id: 'new-game-zone-btn', 'data-action': 'zone-admin-create', 'aria-haspopup': 'dialog' },
+      icon('plus'), el('span', null, 'Новая игровая зона')),
+  );
+  if (admin.stateError) {
+    bar.appendChild(el('p', { class: 'zones-admin-error', id: 'zones-admin-error', role: 'alert' }, icon('alert'), el('span', null, admin.stateError.message || admin.stateError)));
+  }
+  return bar;
+}
+
+function buildZoneAdminBar(zone) {
+  if (!isAdmin()) return null;
+  const admin = state.zones.admin;
+  const error = admin.stateError && admin.stateError.zoneId === zone.id ? admin.stateError.message : '';
+  return el('section', { class: 'zone-admin-bar', id: 'zone-admin-bar', 'data-category': zone.category, 'aria-label': 'Управление игровой зоной' },
+    el('span', { class: 'zone-admin-bar__icon', 'aria-hidden': 'true' }, icon('quill')),
+    el('div', { class: 'zone-admin-bar__copy' },
+      el('p', { class: 'zone-admin-bar__eyebrow' }, 'Управление зоной · для администрации'),
+      el('p', { class: 'zone-admin-bar__text' }, zone.archiveState === 'open'
+        ? 'Зона открыта: участники могут писать посты и ответы. Закрытие остановит новые публикации, но архив останется доступен для чтения.'
+        : 'Зона закрыта для новых публикаций. Откройте её, чтобы участники снова могли писать.'),
+    ),
+    buildZoneAdminStateButton(zone, { detail: true }),
+    error ? el('p', { class: 'zones-admin-error zone-admin-bar__error', role: 'alert' }, icon('alert'), el('span', null, error)) : null,
+  );
+}
+
+function buildZoneClosedNotice(zone) {
+  return el('section', { class: 'zone-closed-notice', id: 'zone-closed-notice', 'data-archive-state': zone.archiveState, 'aria-labelledby': 'zone-closed-title' },
+    el('span', { class: 'zone-closed-notice__icon', 'aria-hidden': 'true' }, icon('archive')),
+    el('div', { class: 'zone-closed-notice__copy' },
+      el('p', { class: 'zone-closed-notice__eyebrow' }, 'Архив для чтения'),
+      el('h2', { class: 'zone-closed-notice__title', id: 'zone-closed-title' }, 'Зона закрыта'),
+      el('p', { class: 'zone-closed-notice__text' }, 'Зона закрыта. Здесь можно только читать архив.'),
+      el('p', { class: 'zone-closed-notice__note' }, 'Новые посты и ответы недоступны. Открыть зону снова может администрация сообщества.'),
+    ),
+  );
+}
+
+async function toggleZoneAdminState(zoneId) {
+  if (!state.user || !isAdmin()) return;
+  const z = state.zones;
+  const admin = z.admin;
+  if (!admin || admin.stateBusyZoneId) return;
+  const zone = z.items.find((item) => item.id === zoneId);
+  if (!zone) return;
+  if (z.active && z.mode === 'zone' && z.composer?.sending) return;
+  const target = zone.archiveState === 'open' ? 'closed' : 'open';
+  admin.stateBusyZoneId = zoneId;
+  admin.stateError = null;
+  if (z.active) renderZones();
+  const epoch = state.epoch;
+  const adminRef = admin;
+  try {
+    const saved = await api.adminSetGameZoneState({ zoneId, archiveState: target });
+    if (epoch !== state.epoch) return;
+    adminRef.stateBusyZoneId = null;
+    adminRef.stateError = null;
+    z.items = mergeGameZone(z.items, saved);
+    if (z.active) renderZones();
+    showToast(saved.archiveState === 'open' ? 'Зона открыта. Участники снова могут писать.' : 'Зона закрыта. Теперь здесь можно только читать.');
+    window.requestAnimationFrame(() => {
+      const button = document.getElementById(`zone-admin-toggle-${zoneId}`);
+      if (!button) return;
+      try { button.focus({ preventScroll: true }); } catch { /* ignore */ }
+    });
+  } catch (error) {
+    if (epoch !== state.epoch) return;
+    adminRef.stateBusyZoneId = null;
+    if (isSessionError(error)) {
+      await handleSessionExpired();
+      return;
+    }
+    const message = humanizeError(error, 'setZoneState');
+    adminRef.stateError = { zoneId, message };
+    if (z.active) renderZones();
+    showToast(message, { error: true });
   }
 }
 
@@ -6809,9 +7479,12 @@ function buildZoneCard(zone) {
   const statusLabel = zoneArchiveStateLabel(zone.archiveState);
   const excerpt = zoneExcerpt(zone.description, 210);
   const dateText = formatZoneDate(zone.sourceCreatedAt);
-  return el('li', { class: 'zones-grid__item' },
+  const admin = isAdmin();
+  const highlight = Boolean(admin && state.zones.admin.highlightId === zone.id);
+  return el('li', { class: `zones-grid__item${admin ? ' zones-grid__item--admin' : ''}` },
     el('a', {
-      class: 'zone-card',
+      class: `zone-card${highlight ? ' is-created' : ''}`,
+      id: `zone-card-${zone.id}`,
       href: buildZoneHash(zone.id),
       'data-zone-id': zone.id,
       'data-category': category,
@@ -6841,6 +7514,9 @@ function buildZoneCard(zone) {
         ),
       ),
     ),
+    admin ? el('div', { class: 'zone-card__admin', 'data-category': category, 'data-admin-controls': 'zone-card' },
+      buildZoneAdminStateButton(zone),
+    ) : null,
   );
 }
 
@@ -6870,6 +7546,7 @@ function renderZonesDirectory(container) {
   }
   const counts = zoneCategoryCounts(z.items);
   const active = ZONE_CATEGORIES.includes(z.filter) ? z.filter : 'all';
+  if (isAdmin()) container.appendChild(buildZonesAdminDirectoryBar());
   container.appendChild(buildZonesFilters(counts, active));
   const filtered = filterGameZones(z.items, active);
   const summary = active === 'all'
@@ -6935,7 +7612,96 @@ function renderZoneStory(container) {
   }
   const zone = z.items.find((item) => item.id === d.zoneId);
   document.title = `${zone.title} — Игровая зона — The Rescue`;
-  container.append(back, buildZoneHero(zone), buildZoneChronicle(zone), buildZoneArchive(zone, d));
+  container.append(back);
+  const adminBar = buildZoneAdminBar(zone);
+  if (adminBar) container.appendChild(adminBar);
+  container.append(buildZoneHero(zone), buildZoneChronicle(zone));
+  const writable = zoneIsWritable(zone);
+  const composer = d.status === 'ready' && writable && z.composer && z.composer.zoneId === zone.id ? buildZoneComposer(zone, d, z.composer) : null;
+  if (composer) container.appendChild(composer);
+  else if (d.status === 'ready' && !writable) container.appendChild(buildZoneClosedNotice(zone));
+  container.appendChild(buildZoneArchive(zone, d));
+  if (composer) syncZoneComposerControls();
+}
+
+function buildZoneComposer(zone, d, c) {
+  const category = ZONE_CATEGORIES.includes(zone.category) ? zone.category : 'episode';
+  const reply = c.mode === 'reply';
+  const draft = activeZoneDraft(c);
+  const max = LIMITS.postMax;
+  const parent = reply ? d.posts.find((post) => post.id === c.replyToId) || null : null;
+  const titleId = 'zone-composer-title';
+  const canSend = !c.sending && draft.text.trim().length > 0 && draft.text.trim().length <= max;
+  const section = el('section', {
+    class: `zone-composer${reply ? ' zone-composer--reply' : ''}${c.sending ? ' is-sending' : ''}`,
+    id: 'zone-composer',
+    'data-category': category,
+    'data-mode': reply ? 'reply' : 'root',
+    'data-zone-id': zone.id,
+    'aria-labelledby': titleId,
+  });
+  section.appendChild(el('header', { class: 'zone-composer__head' },
+    el('span', { class: 'zone-composer__icon', 'aria-hidden': 'true' }, icon(reply ? 'reply' : 'quill')),
+    el('div', { class: 'zone-composer__titles' },
+      el('p', { class: 'zone-composer__eyebrow' }, reply ? 'Продолжить историю · ответ' : 'Продолжить историю'),
+      el('h2', { class: 'zone-composer__title', id: titleId }, reply ? 'Ответить в хронике' : 'Поделиться постом'),
+      el('p', { class: 'zone-composer__sub' }, reply
+        ? `Ответ появится в хронике игровой зоны «${zone.title}» и будет связан с выбранным сообщением.`
+        : `Новый пост появится в хронике этой игровой зоны — «${zone.title}».`),
+    ),
+  ));
+  if (reply && parent) {
+    section.appendChild(el('div', { class: 'zone-composer__target', id: 'zone-composer-target' },
+      el('span', { class: 'zone-composer__target-icon', 'aria-hidden': 'true' }, icon('reply')),
+      el('div', { class: 'zone-composer__target-copy' },
+        el('p', { class: 'zone-composer__target-label' }, 'Ответ для ', el('strong', { id: 'zone-composer-target-name' }, parent.authorName)),
+        el('p', { class: 'zone-composer__target-quote' }, zoneExcerpt(parent.body, 180) || 'Текст исходного сообщения недоступен.'),
+        el('p', { class: 'zone-composer__target-origin' }, parent.archive ? 'Сообщение из архива VK' : 'Пост The Rescue'),
+      ),
+      el('button', {
+        type: 'button', class: 'zone-composer__cancel', id: 'zone-composer-cancel', 'data-action': 'zone-reply-cancel',
+        disabled: c.sending ? true : null, 'aria-label': `Отменить ответ для ${parent.authorName}`,
+      }, icon('close'), el('span', null, 'Отмена')),
+    ));
+  }
+  const counter = el('span', { class: 'zone-composer__counter', id: 'zone-composer-count', 'aria-live': 'polite' }, `${formatInt(draft.text.length)} / ${formatInt(max)}`);
+  counter.classList.toggle('is-near', draft.text.length >= max * 0.9 && draft.text.length < max);
+  counter.classList.toggle('is-full', draft.text.length >= max);
+  section.appendChild(el('form', { class: 'zone-composer__form', id: 'zone-composer-form', novalidate: true },
+    el('label', { class: 'sr-only', for: 'zone-composer-input' }, reply ? 'Текст ответа в игровой зоне' : 'Текст нового поста в игровой зоне'),
+    el('textarea', {
+      class: 'zone-composer__input',
+      id: 'zone-composer-input',
+      name: 'zone-post-body',
+      rows: '5',
+      maxlength: String(max),
+      placeholder: reply ? 'Напишите ответ в хронике…' : 'Напишите продолжение истории…',
+      'aria-describedby': 'zone-composer-hint zone-composer-count',
+      disabled: c.sending ? true : null,
+      'aria-invalid': c.error ? 'true' : null,
+      spellcheck: 'true',
+      autocomplete: 'off',
+    }, draft.text),
+    el('div', { class: 'zone-composer__foot' },
+      el('div', { class: 'zone-composer__meta' },
+        counter,
+        el('span', { class: 'zone-composer__hint', id: 'zone-composer-hint' }, icon('spark'),
+          el('span', null, reply ? 'Черновик ответа сохраняется автоматически' : 'Черновик сохраняется автоматически')),
+      ),
+      el('div', { class: 'zone-composer__actions' },
+        el('button', {
+          type: 'submit', class: `btn btn-primary zone-composer__submit${c.sending ? ' is-busy' : ''}`, id: 'zone-composer-submit',
+          'aria-busy': c.sending ? 'true' : 'false', disabled: canSend ? null : true,
+        },
+          el('span', { class: 'spinner spinner--btn', 'aria-hidden': 'true' }),
+          icon('send', 'icon--idle'),
+          el('span', { 'data-btn-label': true }, c.sending ? (reply ? 'Отправляем ответ…' : 'Публикуем…') : (reply ? 'Опубликовать ответ' : 'Опубликовать пост')),
+        ),
+      ),
+    ),
+    el('p', { class: 'form-error zone-composer__error', id: 'zone-composer-error', role: 'alert', hidden: c.error ? null : true }, c.error || ''),
+  ));
+  return section;
 }
 
 function buildZoneHero(zone) {
@@ -7033,12 +7799,13 @@ function buildZoneArchive(zone, d) {
   }
   const byId = new Map(posts.map((post) => [post.id, post]));
   const timeline = el('div', { class: 'zone-timeline', id: 'zone-timeline', role: 'list', 'aria-label': 'Хронология ответов игровой зоны' });
-  for (const post of posts) timeline.appendChild(buildZonePost(post, byId));
+  const writable = zoneIsWritable(zone);
+  for (const post of posts) timeline.appendChild(buildZonePost(post, byId, zone.category, writable));
   section.appendChild(timeline);
   return section;
 }
 
-function buildZonePost(post, byId) {
+function buildZonePost(post, byId, category = 'flashback', writable = true) {
   const isApp = post.source === 'app';
   const article = el('article', {
     class: `zone-post ${isApp ? 'zone-post--app' : 'zone-post--archive'}${post.attachments.length ? ' zone-post--media' : ''}`,
@@ -7046,6 +7813,7 @@ function buildZonePost(post, byId) {
     'data-post-id': post.id,
     'data-zone-id': post.zoneId,
     'data-source': post.source,
+    'data-category': ZONE_CATEGORIES.includes(category) ? category : 'episode',
     'data-legacy-comment-id': post.legacyCommentId === null ? null : String(post.legacyCommentId),
     role: 'listitem',
     tabindex: '-1',
@@ -7085,6 +7853,22 @@ function buildZonePost(post, byId) {
   }
   article.appendChild(el('p', { class: 'post__body zone-post__body' }, post.body));
   if (post.attachments.length) article.appendChild(buildZoneAttachments(post.attachments, post));
+  if (!writable) return article;
+  const composer = state.zones.composer;
+  const targeted = Boolean(composer && composer.mode === 'reply' && composer.replyToId === post.id);
+  article.appendChild(el('footer', { class: 'zone-post__footer' },
+    el('button', {
+      type: 'button',
+      class: `zone-post__reply-btn${targeted ? ' is-active' : ''}`,
+      id: `zone-reply-${post.id}`,
+      'data-action': 'zone-reply-to',
+      'data-post-id': post.id,
+      'aria-label': `Ответить на сообщение ${post.authorName}`,
+      'aria-pressed': targeted ? 'true' : 'false',
+      title: 'Ответить в хронике',
+      disabled: composer && composer.sending ? true : null,
+    }, icon('reply'), el('span', null, targeted ? 'Вы отвечаете' : 'Ответить')),
+  ));
   return article;
 }
 

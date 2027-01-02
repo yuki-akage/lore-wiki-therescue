@@ -8,6 +8,8 @@ import { asText, singleLine, normalizeBody, isUuid } from './utils.js';
 export const STORAGE_KEYS = Object.freeze({
   session: 'therescue.web.session.v1',
   draftPrefix: 'therescue.web.draft.v1.',
+  zoneDraftPrefix: 'therescue.web.zoneDraft.v1.',
+  zoneReplyDraftPrefix: 'therescue.web.zoneReplyDraft.v1.',
 });
 
 /**
@@ -321,6 +323,12 @@ export function normalizeGameZone(row) {
     sourceCreatedAt: row.source_created_at ?? row.sourceCreatedAt ?? null,
     sourceUpdatedAt: row.source_updated_at ?? row.sourceUpdatedAt ?? null,
     commentsCount: comments ?? 0,
+    // Migration 0012 (appended columns). VK archive rows keep NULL here.
+    source: asText(row.source).trim().toLowerCase() === 'app' ? 'app' : 'vk',
+    createdBy: asText(row.created_by ?? row.createdBy ?? '').trim() || null,
+    stateChangedAt: row.state_changed_at ?? row.stateChangedAt ?? null,
+    stateChangedBy: asText(row.state_changed_by ?? row.stateChangedBy ?? '').trim() || null,
+    clientGuid: isUuid(row.client_guid ?? row.clientGuid) ? asText(row.client_guid ?? row.clientGuid).trim() : null,
   };
 }
 
@@ -478,6 +486,97 @@ export function createdAsc(a, b) {
   const vb = Number.isNaN(tb) ? 0 : tb;
   if (va !== vb) return va - vb;
   return asText(a?.id).localeCompare(asText(b?.id));
+}
+
+/**
+ * Merge one RPC-returned game-zone post into the locally rendered timeline.
+ * The reply is placed in the same ascending chronological order as the feed;
+ * an idempotent retry that returns an already present row never duplicates it.
+ * The input array is never mutated; `added` tells the caller whether the
+ * zone's comments counter should grow by one.
+ */
+export function mergeZonePost(posts, incoming) {
+  const list = Array.isArray(posts) ? posts : [];
+  if (!incoming || typeof incoming !== 'object' || !asText(incoming.id)) return { posts: [...list], added: false };
+  const next = [...list];
+  const index = next.findIndex((post) => post && post.id === incoming.id);
+  if (index >= 0) next[index] = incoming;
+  else next.push(incoming);
+  next.sort(createdAsc);
+  return { posts: next, added: index < 0 };
+}
+
+/**
+ * Validate a new game-zone root/reply before the RPC. The trimmed text is the
+ * payload (1..20000 characters, matching publish_game_zone_post); the stored
+ * draft keeps the user's original line breaks/whitespace until success.
+ */
+export function validateZonePostBody(value, maxLength = 20000) {
+  const text = asText(value);
+  const body = text.trim();
+  const max = Number.isFinite(Number(maxLength)) && Number(maxLength) > 0 ? Math.floor(Number(maxLength)) : 20000;
+  if (!body) return { ok: false, body: '', error: 'Введите текст поста — пустое сообщение отправить нельзя.' };
+  if (body.length > max) return { ok: false, body: '', error: `Текст слишком длинный: максимум ${formatPostLimit(max)} символов.` };
+  return { ok: true, body, error: null };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Admin management of game zones (migration 0012)                            */
+/* -------------------------------------------------------------------------- */
+
+const ASCII_TRIM_RE = /^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g;
+const ASCII_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * Normalize/validate a new zone title like create_game_zone: trim ASCII
+ * whitespace at the edges, reject any remaining C0/C1 control character
+ * (including internal tabs/newlines), collapse runs of ordinary spaces, count
+ * Unicode code points (1..120). The RPC remains the authority.
+ */
+export function validateZoneAdminTitle(value, maxLength = 120) {
+  const max = Number.isFinite(Number(maxLength)) && Number(maxLength) > 0 ? Math.floor(Number(maxLength)) : 120;
+  const trimmed = asText(value).replace(ASCII_TRIM_RE, '');
+  if (!trimmed) return { ok: false, value: '', error: 'Укажите название игровой зоны.' };
+  if (ASCII_CONTROL_RE.test(trimmed)) return { ok: false, value: '', error: 'В названии не должно быть управляющих символов, табуляции и переносов строк.' };
+  const title = trimmed.replace(/ {2,}/g, ' ');
+  if (Array.from(title).length > max) return { ok: false, value: '', error: `Название игровой зоны должно быть не длиннее ${max} символов.` };
+  return { ok: true, value: title, error: null };
+}
+
+/** Normalize/validate the multiline plain-text description: trimmed 1..5000, inner line breaks kept. */
+export function validateZoneAdminDescription(value, maxLength = 5000) {
+  const max = Number.isFinite(Number(maxLength)) && Number(maxLength) > 0 ? Math.floor(Number(maxLength)) : 5000;
+  const trimmed = asText(value).replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  if (!trimmed) return { ok: false, value: '', error: 'Напишите описание игровой зоны — оно станет оригинальным описанием истории.' };
+  if (Array.from(trimmed).length > max) return { ok: false, value: '', error: `Описание игровой зоны должно быть не длиннее ${formatPostLimit(max)} символов.` };
+  return { ok: true, value: trimmed, error: null };
+}
+
+/** Only the three existing zone categories can be created; no arbitrary kind. */
+export function validateZoneAdminCategory(value) {
+  const category = asText(value).trim().toLowerCase();
+  if (!ZONE_CATEGORIES.includes(category)) return { ok: false, value: '', error: 'Выберите одну из категорий: FlashBack, FlashForward или Episode.' };
+  return { ok: true, value: category, error: null };
+}
+
+/** Insert/replace a zone returned by admin RPC, preserving the newest-first directory order. */
+export function mergeGameZone(items, incoming) {
+  const list = Array.isArray(items) ? items : [];
+  if (!incoming || typeof incoming !== 'object' || !asText(incoming.id)) return [...list];
+  const exists = list.some((item) => item && item.id === incoming.id);
+  const next = exists ? list.map((item) => (item && item.id === incoming.id ? incoming : item)) : [incoming, ...list];
+  return next.slice().sort((a, b) => {
+    const ta = Date.parse(a?.sourceCreatedAt || '');
+    const tb = Date.parse(b?.sourceCreatedAt || '');
+    const va = Number.isNaN(ta) ? 0 : ta;
+    const vb = Number.isNaN(tb) ? 0 : tb;
+    if (va !== vb) return vb - va;
+    return asText(a?.id).localeCompare(asText(b?.id));
+  });
+}
+
+function formatPostLimit(max) {
+  return String(max).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
 }
 
 function fingerprint(post) {
@@ -686,6 +785,18 @@ export function createDraftStore(storage, prefix = STORAGE_KEYS.draftPrefix) {
         return null;
       }
     },
+    /** Same validation as load(), plus the timestamp used to pick the newest reply draft. */
+    loadEntry(locationId) {
+      try {
+        const raw = get().getItem(keyFor(locationId));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed.text !== 'string') return null;
+        return { text: parsed.text, guid: isUuid(parsed.guid) ? parsed.guid : null, savedAt: Number.isFinite(Number(parsed.savedAt)) ? Number(parsed.savedAt) : 0 };
+      } catch {
+        return null;
+      }
+    },
     save(locationId, { text, guid }) {
       try {
         const store = get();
@@ -716,6 +827,77 @@ export function createDraftStore(storage, prefix = STORAGE_KEYS.draftPrefix) {
         const store = get();
         for (const key of this.keys()) store.removeItem(key);
       } catch { /* ignore */ }
+    },
+  };
+}
+
+/**
+ * Game-zone drafts live under their own localStorage prefixes, completely
+ * separate from the location draft store. Root drafts are keyed by zone UUID;
+ * reply drafts are keyed by zone UUID + parent post UUID, so switching between
+ * a root and one or more replies never overwrites another draft. Orphan reply
+ * drafts whose parent is no longer present in the loaded feed are removed on
+ * hydration. Values are plain {text,guid}; no tokens or author data are stored.
+ */
+export function createZoneDraftStore(storage) {
+  const root = createDraftStore(storage, STORAGE_KEYS.zoneDraftPrefix);
+  const replies = createDraftStore(storage, STORAGE_KEYS.zoneReplyDraftPrefix);
+  const replyKey = (zoneId, parentId) => `${asText(zoneId)}.${asText(parentId)}`;
+  const clean = (entry) => entry && typeof entry.text === 'string' && entry.text.length > 0
+    ? { text: entry.text, guid: isUuid(entry.guid) ? entry.guid : null }
+    : null;
+  return {
+    loadRoot(zoneId) {
+      return clean(root.load(zoneId));
+    },
+    saveRoot(zoneId, draft) {
+      if (draft && typeof draft.text === 'string' && draft.text.length > 0) root.save(zoneId, { text: draft.text, guid: draft.guid });
+      else root.remove(zoneId);
+    },
+    removeRoot(zoneId) {
+      root.remove(zoneId);
+    },
+    loadReply(zoneId, parentId) {
+      return clean(replies.load(replyKey(zoneId, parentId)));
+    },
+    saveReply(zoneId, parentId, draft) {
+      const key = replyKey(zoneId, parentId);
+      if (draft && typeof draft.text === 'string' && draft.text.length > 0) replies.save(key, { text: draft.text, guid: draft.guid });
+      else replies.remove(key);
+    },
+    removeReply(zoneId, parentId) {
+      replies.remove(replyKey(zoneId, parentId));
+    },
+    replyKeys(zoneId) {
+      const prefix = `${STORAGE_KEYS.zoneReplyDraftPrefix}${asText(zoneId)}.`;
+      return replies.keys().filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
+    },
+    /**
+     * Most recently saved reply draft whose parent still exists in the feed.
+     * Reply drafts pointing to a missing parent are deleted from storage.
+     */
+    latestReply(zoneId, existingParentIds) {
+      const existing = existingParentIds instanceof Set ? existingParentIds : new Set(Array.isArray(existingParentIds) ? existingParentIds : []);
+      let best = null;
+      for (const parentId of this.replyKeys(zoneId)) {
+        if (!existing.has(parentId)) { replies.remove(replyKey(zoneId, parentId)); continue; }
+        const entry = clean(replies.loadEntry(replyKey(zoneId, parentId)));
+        if (!entry) continue;
+        const savedAt = Number(replies.loadEntry(replyKey(zoneId, parentId))?.savedAt) || 0;
+        if (!best || savedAt >= best.savedAt) best = { parentId, text: entry.text, guid: entry.guid, savedAt };
+      }
+      return best;
+    },
+    zoneKeys() {
+      const prefix = STORAGE_KEYS.zoneDraftPrefix;
+      return root.keys().map((key) => key.slice(prefix.length));
+    },
+    keys() {
+      return [...root.keys(), ...replies.keys()];
+    },
+    clearAll() {
+      root.clearAll();
+      replies.clearAll();
     },
   };
 }
